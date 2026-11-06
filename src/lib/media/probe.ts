@@ -7,9 +7,10 @@
  * Two rules shape everything below.
  *
  * Never read the whole file. The moov is located by following mp4box's
- * `nextParsePosition` over `File.slice()` ranges. That is the inversion the
- * rebuild exists for (PLAN.md 3), and it starts here because the probe is the
- * first thing that touches the file.
+ * `nextParsePosition` over byte ranges of the source (bytes.ts: the host's
+ * disk, or a link). That is the inversion the rebuild exists for (PLAN.md 3),
+ * and it starts here because the probe is the first thing that touches the
+ * file.
  *
  * Never assume a capability. PLAN.md 4.4 assumes AC-3/E-AC-3/DTS can always be
  * rescued through `AudioDecoder`; that is optimistic. A browser ships one set
@@ -23,6 +24,7 @@
 import { createFile, MP4BoxBuffer } from 'mp4box';
 import type { Box, ISOFile, Movie, SampleEntry, Track as Mp4Track } from 'mp4box';
 import type { FaultCode } from '$lib/protocol/control';
+import type { ByteSource } from '$lib/media/bytes';
 import type {
 	AudioTrackInfo,
 	Capabilities,
@@ -157,8 +159,8 @@ export async function detectCapabilities(): Promise<Capabilities> {
 
 type ParsedFile = { iso: ISOFile; info: Movie };
 
-async function readRange(file: File, start: number, end: number): Promise<MP4BoxBuffer> {
-	const buf = await file.slice(start, Math.min(end, file.size)).arrayBuffer();
+async function readRange(file: ByteSource, start: number, end: number): Promise<MP4BoxBuffer> {
+	const buf = await file.read(start, Math.min(end, file.size));
 	return MP4BoxBuffer.fromArrayBuffer(buf, start);
 }
 
@@ -188,7 +190,7 @@ function newIsoFile(): { iso: ISOFile; getInfo: () => Movie | null } {
  * straight from the ftyp to the trailing moov and reads neither the payload in
  * between nor anything it does not need.
  */
-async function parseFromHead(file: File): Promise<ParsedFile | null> {
+async function parseFromHead(file: ByteSource): Promise<ParsedFile | null> {
 	const { iso, getInfo } = newIsoFile();
 	let pos = 0;
 
@@ -223,7 +225,7 @@ async function parseFromHead(file: File): Promise<ParsedFile | null> {
  * moov-at-end shape this exists to catch is in practice already handled by the
  * head walk, which jumps the mdat outright.
  */
-async function parseFromTail(file: File, windowBytes: number): Promise<ParsedFile | null> {
+async function parseFromTail(file: ByteSource, windowBytes: number): Promise<ParsedFile | null> {
 	const { iso, getInfo } = newIsoFile();
 
 	const head = await readRange(file, 0, Math.min(PROBE_CHUNK_BYTES, file.size));
@@ -241,7 +243,7 @@ async function parseFromTail(file: File, windowBytes: number): Promise<ParsedFil
 	return info ? { iso, info } : null;
 }
 
-async function parseMoov(file: File): Promise<ParsedFile | null> {
+async function parseMoov(file: ByteSource): Promise<ParsedFile | null> {
 	const head = await parseFromHead(file);
 	if (head) return head;
 
@@ -268,17 +270,17 @@ function childBox(parent: Box, types: string[]): Box | undefined {
 }
 
 /**
- * Reads a box's payload straight back off disk. `start` is an absolute file
+ * Reads a box's payload straight back off the source. `start` is an absolute file
  * offset in every parse path above, so this is exact for any container layout
  * and does not depend on mp4box having a writer for the box in question.
  */
-async function boxPayload(file: File, box: Box): Promise<Uint8Array | undefined> {
+async function boxPayload(file: ByteSource, box: Box): Promise<Uint8Array | undefined> {
 	const { start, hdr_size: hdr, size } = box;
 	if (start === undefined || hdr === undefined || !size) return undefined;
 	const from = start + hdr;
 	const to = start + size;
 	if (to <= from || to > file.size) return undefined;
-	return new Uint8Array(await file.slice(from, to).arrayBuffer());
+	return new Uint8Array(await file.read(from, to));
 }
 
 type DescriptorNode = {
@@ -307,7 +309,7 @@ function findEsds(entry: SampleEntry): EsdsBox | undefined {
 }
 
 async function videoDescription(
-	file: File,
+	file: ByteSource,
 	iso: ISOFile,
 	trackId: number
 ): Promise<Uint8Array | undefined> {
@@ -378,7 +380,11 @@ function finiteBitrate(value: number): number {
 	return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 }
 
-async function videoTrackInfo(file: File, iso: ISOFile, t: Mp4Track): Promise<VideoTrackInfo> {
+async function videoTrackInfo(
+	file: ByteSource,
+	iso: ISOFile,
+	t: Mp4Track
+): Promise<VideoTrackInfo> {
 	return {
 		id: t.id,
 		kind: 'video',
@@ -632,12 +638,12 @@ function fourcc(bytes: Uint8Array, offset: number): string {
 	);
 }
 
-type Container = 'mp4' | 'matroska' | 'avi' | 'ogg' | 'flv' | 'unknown';
+type Container = 'mp4' | 'matroska' | 'avi' | 'ogg' | 'flv' | 'playlist' | 'unknown';
 
-async function sniffContainer(file: File): Promise<Container> {
+async function sniffContainer(file: ByteSource): Promise<Container> {
 	let head: Uint8Array;
 	try {
-		head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+		head = new Uint8Array(await file.read(0, 16));
 	} catch {
 		return 'unknown';
 	}
@@ -647,6 +653,9 @@ async function sniffContainer(file: File): Promise<Container> {
 	if (fourcc(head, 0) === 'RIFF' && fourcc(head, 8) === 'AVI ') return 'avi';
 	if (fourcc(head, 0) === 'OggS') return 'ogg';
 	if (fourcc(head, 0).slice(0, 3) === 'FLV') return 'flv';
+	// An HLS playlist, which is what a link to a "stream" usually turns out to
+	// be. It is text naming other files, and not one of them is this one.
+	if (new TextDecoder().decode(head.subarray(0, 7)) === '#EXTM3U') return 'playlist';
 	return 'unknown';
 }
 
@@ -677,6 +686,12 @@ function unreadable(container: Container): { code: FaultCode; reason: string; re
 				code: 'container',
 				reason: 'This is a Flash Video file (.flv), not an MP4.',
 				remedy: REMUX_HINT
+			};
+		case 'playlist':
+			return {
+				code: 'container',
+				reason:
+					'This is a streaming playlist (HLS), not a video file. Only an MP4 can be played so far.'
 			};
 		default:
 			return {
@@ -728,7 +743,7 @@ function rejected(
 	};
 }
 
-export async function probeFile(file: File): Promise<ProbeResult> {
+export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 	const capabilities = await detectCapabilities();
 
 	// Sniff before parsing. A positively identified non-MP4 container will not

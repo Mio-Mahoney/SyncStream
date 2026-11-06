@@ -8,6 +8,8 @@ Open a video off your own disk and watch it together, in sync. Nothing uploads, 
 
 The host is an origin server for its own local file. It never reads the whole thing: it reads byte ranges on demand with `File.slice()` and packages them into CMAF segments in the browser. Guests request segments over a WebRTC data channel and play them through Shaka Player, which handles buffering and adaptive bitrate. Quality becomes a per-segment choice, which is the whole point.
 
+The film can also come from a link to an MP4 instead of the host's disk. The host still relays: its browser reads the link in HTTP Range requests, and the room is served from there exactly as for a local file, so guests never see the address and never fetch from it. With no backend there is nothing to proxy through, which decides what a link has to be: its server must allow cross-origin reads (CORS) and must honour Range. A link that fails either, or that dies in the middle of a film, is refused or reported by cause (`src/lib/media/remote.ts`). Streaming playlists (HLS, DASH) are not read yet.
+
 What it measures today, and how, is in [STATUS.md](STATUS.md). [PLAN.md](PLAN.md) is the design and its history; [REVIEW.md](REVIEW.md) is the review the current round of fixes worked through.
 
 ```

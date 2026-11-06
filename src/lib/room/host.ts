@@ -10,9 +10,15 @@
 import { resolve } from '$app/paths';
 import { filmTitle } from '$lib/film';
 import { fallbackName, remoteName } from '$lib/identity';
+import { cacheIndexReads, fileBytes, type ByteSource } from '$lib/media/bytes';
 import { createOrigin } from '$lib/media/origin';
+import { openRemote, type Link, type RemoteSource } from '$lib/media/remote';
 import { configureHostPlayer, createPlayer, describePlaybackError } from '$lib/media/shaka/config';
-import { registerSyncStreamScheme, unregisterSyncStreamScheme } from '$lib/media/shaka/scheme';
+import {
+	registerSyncStreamScheme,
+	rememberFailuresWhile,
+	unregisterSyncStreamScheme
+} from '$lib/media/shaka/scheme';
 import { probeFile } from '$lib/media/probe';
 import { LADDER, probeFault, type Origin, type ProbeResult } from '$lib/media/types';
 import { createMesh, type Mesh } from '$lib/mesh/mesh';
@@ -45,6 +51,13 @@ export type HostRoom = {
 	 * every screen, and every screen is told why the switch did not happen.
 	 */
 	setFile(file: File): Promise<ProbeResult>;
+	/**
+	 * Put a film on from a link (media/remote.ts), relayed: we read it, the room
+	 * is served by us, and no guest is ever given the address. The same promise
+	 * as `setFile`, and the same refusal - a link that cannot be read changes
+	 * nothing and every screen is told why.
+	 */
+	setLink(link: Link): Promise<ProbeResult>;
 	/**
 	 * Say who is hosting. `name` was only ever a fallback ("Host"), and the room
 	 * is where it gets replaced - see identity.ts for why it is not asked for on
@@ -95,6 +108,11 @@ export type HostRoomOptions = {
 	 * the film that stayed.
 	 */
 	onSwitchFailed: (title: string, fault: Fault) => void;
+	/**
+	 * The link the film on is being read through has stopped giving us bytes,
+	 * or (null) has started again. The room has been told; this is our own copy.
+	 */
+	onSourceFault: (fault: Fault | null) => void;
 	/**
 	 * A guest's player could not load the film at all (`CannotPlay`), by name,
 	 * with what its browser said - or null once that guest is playing again.
@@ -214,6 +232,13 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 	stats.strategy = rendezvous.primary;
 
 	let origin: Origin | null = null;
+	/** The link the film on is read through. Null for a file off our own disk. */
+	let remote: RemoteSource | null = null;
+	/**
+	 * Why that link is not giving us bytes right now, or null. Kept so a guest
+	 * who walks in on a film that has run dry is told what everyone else was.
+	 */
+	let sourceFault: Fault | null = null;
 	let objectUrl: string | null = null;
 	/** Our own player for a tier-2 film. Null while a file plays straight off disk. */
 	let player: shaka.Player | null = null;
@@ -407,6 +432,7 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 			film,
 			rungs: origin.availableRungs()
 		});
+		if (sourceFault) link.channels.sendControl({ t: 'sourceFault', film, fault: sourceFault });
 		link.channels.sendControl(state.snapshot());
 		// The state above may well be a paused one. A guest who arrives to a film
 		// that is stopped needs the reason as much as the people who watched it
@@ -737,12 +763,22 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 			return;
 		}
 		player = own;
-		own.addEventListener('error', (e) =>
-			opts.onError(new Error(describePlaybackError((e as unknown as { detail?: unknown }).detail)))
+		// A segment we could not give ourselves because the link would not give
+		// it to us. The room has that by name already (`sourceFault`), and "part
+		// of the video didn't arrive" beside it is the same event reported as a
+		// second, vaguer fault. Judged when the fetch fails, not when the player
+		// gets round to saying so (see rememberFailuresWhile).
+		const fetches = rememberFailuresWhile(
+			(repId, track, segIdx) =>
+				segIdx === INIT_SEGMENT ? o.getInit(repId, track) : o.getSegment(repId, track, segIdx),
+			() => sourceFault !== null
 		);
-		registerSyncStreamScheme((repId, track, segIdx) =>
-			segIdx === INIT_SEGMENT ? o.getInit(repId, track) : o.getSegment(repId, track, segIdx)
-		);
+		own.addEventListener('error', (e) => {
+			const detail = (e as unknown as { detail?: unknown }).detail;
+			if (fetches.caused(detail)) return;
+			opts.onError(new Error(describePlaybackError(detail)));
+		});
+		registerSyncStreamScheme(fetches.fetch);
 		configureHostPlayer(own);
 
 		const blob = URL.createObjectURL(new Blob([o.mpd], { type: 'application/dash+xml' }));
@@ -753,6 +789,159 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		} finally {
 			URL.revokeObjectURL(blob);
 		}
+	};
+
+	/**
+	 * The room's account of a film that could not be put on, as the error to
+	 * throw. A guest mid-film has a player on screen, and the rejection of a
+	 * second film must not read as that film failing; with no film on, it is the
+	 * room's whole state and goes out as such.
+	 */
+	const refused = (nextTitle: string, fault: Fault): FaultError => {
+		if (origin) {
+			net.broadcastControl({ t: 'switchFailed', title: nextTitle, fault });
+			opts.onSwitchFailed(nextTitle, fault);
+		} else {
+			net.broadcastControl({ t: 'unplayable', fault });
+		}
+		return new FaultError(fault);
+	};
+
+	/**
+	 * `local` is the file when the bytes are on our own disk, and `link` is what
+	 * they are being read through when they are not. Exactly one is set.
+	 */
+	const putOn = async (
+		bytes: ByteSource,
+		local: File | null,
+		link: RemoteSource | null
+	): Promise<ProbeResult> => {
+		const nextTitle = filmTitle(bytes.name);
+		// The probe and the origin each read the index. Off a link that is the
+		// same download twice (see cacheIndexReads), so it is remembered between
+		// them and let go the moment the origin has what it needs.
+		const index = link ? cacheIndexReads(bytes) : null;
+		const src = index?.bytes ?? bytes;
+
+		const probeStarted = performance.now();
+		let probe: ProbeResult;
+		try {
+			probe = await probeFile(src);
+		} catch (err) {
+			// A link that stopped answering between being opened and being read.
+			// A local read failing here is left as it always was: thrown, and
+			// the picker's to show.
+			if (!link) throw err;
+			link.close();
+			throw refused(nextTitle, faultOf(err, 'unreachable'));
+		}
+		stats.timings.probeMs = Math.round(performance.now() - probeStarted);
+		// The verdict on the file just offered, whatever becomes of it: a rejection
+		// is a tier too, and the oracle reads it.
+		stats.tier = probe.tier;
+
+		if (probe.tier === 'reject') {
+			link?.close();
+			throw refused(nextTitle, probeFault(probe));
+		}
+
+		let next: Origin;
+		const originStarted = performance.now();
+		try {
+			next = await createOrigin(src, probe);
+			stats.timings.originMs = Math.round(performance.now() - originStarted);
+		} catch (err) {
+			link?.close();
+			throw refused(nextTitle, faultOf(err, 'encoder'));
+		}
+		index?.drop();
+		if (closed) {
+			next.close();
+			link?.close();
+			throw new FaultError({ code: 'unknown', detail: 'The room was closed.' });
+		}
+
+		// From here the new film is on. Everything that named the old one
+		// changes together, which is also why `pausedBy` goes: an attribution
+		// carried over would explain the new film's stillness with a decision
+		// somebody made about the old one.
+		const old = origin;
+		const oldRemote = remote;
+		origin = next;
+		remote = link;
+		sourceFault = null;
+		title = nextTitle;
+		film = crypto.randomUUID();
+		filmStartedAt = performance.now();
+		stats.fetchTrace = [];
+		pausedBy = null;
+		cannotPlay.clear();
+		// The tracker's every claim names the old film's bytes.
+		mesh.setFilm(film);
+		for (const [peerId, mine] of inFlight) {
+			// Nobody is served the old film again; their fetches fail over to
+			// requests stamped with the new one.
+			for (const reqId of mine.keys()) net.get(peerId)?.channels.cancelOutbound(reqId);
+			mine.clear();
+		}
+		old?.close();
+		oldRemote?.close();
+		await stopOwnPlayback();
+
+		next.onRungsChanged((available) => {
+			if (origin !== next) return; // a film that has since been replaced
+			stats.availableRungs = available;
+			net.broadcastControl({ t: 'rungs', available });
+		});
+		stats.availableRungs = next.availableRungs();
+
+		// A link can stop answering in the middle of a film, which a file cannot.
+		// The room is told as it happens, and told again when it mends.
+		link?.onHealth((fault) => {
+			if (origin !== next) return;
+			sourceFault = fault;
+			net.broadcastControl({ t: 'sourceFault', film, fault });
+			opts.onSourceFault(fault);
+			// Our own player stopped asking when its segments were refused: a
+			// failed request ends a VOD stream until it is told to try again. A
+			// no-op if it never got that far.
+			if (!fault) player?.retryStreaming();
+		});
+
+		// A directly-playable file needs no MSE on the host: it has the file on
+		// disk, so it plays it. Segmenting for our own playback would cost the
+		// host CPU to arrive at a worse copy of what it already has.
+		//
+		// A link is not on disk. Pointing the element at the address would have
+		// the browser download the film a second time, beside the reads that
+		// serve the room and out of sight of them, so we watch what our guests
+		// watch: one reader, one cache, and one place a dead link shows up.
+		const offDisk = probe.tier === 'direct' && local !== null;
+		if (offDisk) {
+			objectUrl = URL.createObjectURL(local);
+			opts.video.src = objectUrl;
+		}
+		// Off disk we are on the file's timeline and the room is on the stream's;
+		// through our own origin we are on the stream's like everyone else.
+		state.setLeadIn(offDisk ? next.leadInSec : 0);
+
+		opts.onSource({ title });
+		for (const peer of net.links()) sendReady(peer);
+		state.start();
+
+		// Everything else has no such shortcut. After the guests have been told,
+		// not before: our own first frame waits on the encoder or the link, and
+		// nobody else's should wait on ours. A failure here is ours alone too -
+		// the origin is up and the room is being served - so it is reported, not
+		// thrown as a rejection of a film that was accepted.
+		if (!offDisk) {
+			try {
+				await playThroughOrigin(next);
+			} catch (err) {
+				opts.onError(err as Error);
+			}
+		}
+		return probe;
 	};
 
 	/**
@@ -769,104 +958,22 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 	 * playback exactly as they were, and the room is told the switch did not
 	 * happen. Only once the new origin exists does the old one go.
 	 */
-	const setFile = async (file: File): Promise<ProbeResult> => {
-		const probeStarted = performance.now();
-		const probe = await probeFile(file);
-		stats.timings.probeMs = Math.round(performance.now() - probeStarted);
-		// The verdict on the file just offered, whatever becomes of it: a rejection
-		// is a tier too, and the oracle reads it.
-		stats.tier = probe.tier;
-		const nextTitle = filmTitle(file.name);
+	const setFile = (file: File): Promise<ProbeResult> => putOn(fileBytes(file), file, null);
 
-		if (probe.tier === 'reject') {
-			const fault = probeFault(probe);
-			// A guest mid-film has a player on screen; the rejection of a second
-			// file must not read as that film failing. With no film on, it is the
-			// room's whole state and goes out as such.
-			if (origin) net.broadcastControl({ t: 'switchFailed', title: nextTitle, fault });
-			else net.broadcastControl({ t: 'unplayable', fault });
-			if (origin) opts.onSwitchFailed(nextTitle, fault);
-			throw new FaultError(fault);
-		}
-
-		let next: Origin;
-		const originStarted = performance.now();
+	/**
+	 * The same, for a film behind a link. Opening it is the first thing that
+	 * can fail and the most likely to: a server that will not share with other
+	 * sites, or cannot send part of a file, is refused here by name, before
+	 * anything is probed.
+	 */
+	const setLink = async (link: Link): Promise<ProbeResult> => {
+		let opened: RemoteSource;
 		try {
-			next = await createOrigin(file, probe);
-			stats.timings.originMs = Math.round(performance.now() - originStarted);
+			opened = await openRemote(link);
 		} catch (err) {
-			const fault = faultOf(err, 'encoder');
-			if (origin) {
-				net.broadcastControl({ t: 'switchFailed', title: nextTitle, fault });
-				opts.onSwitchFailed(nextTitle, fault);
-			} else {
-				net.broadcastControl({ t: 'unplayable', fault });
-			}
-			throw new FaultError(fault);
+			throw refused(filmTitle(link.name), faultOf(err, 'unreachable'));
 		}
-		if (closed) {
-			next.close();
-			throw new FaultError({ code: 'unknown', detail: 'The room was closed.' });
-		}
-
-		// From here the new film is on. Everything that named the old one
-		// changes together, which is also why `pausedBy` goes: an attribution
-		// carried over would explain the new film's stillness with a decision
-		// somebody made about the old one.
-		const old = origin;
-		origin = next;
-		title = nextTitle;
-		film = crypto.randomUUID();
-		filmStartedAt = performance.now();
-		stats.fetchTrace = [];
-		pausedBy = null;
-		cannotPlay.clear();
-		// The tracker's every claim names the old film's bytes.
-		mesh.setFilm(film);
-		for (const [peerId, mine] of inFlight) {
-			// Nobody is served the old film again; their fetches fail over to
-			// requests stamped with the new one.
-			for (const reqId of mine.keys()) net.get(peerId)?.channels.cancelOutbound(reqId);
-			mine.clear();
-		}
-		old?.close();
-		await stopOwnPlayback();
-
-		next.onRungsChanged((available) => {
-			if (origin !== next) return; // a film that has since been replaced
-			stats.availableRungs = available;
-			net.broadcastControl({ t: 'rungs', available });
-		});
-		stats.availableRungs = next.availableRungs();
-
-		// A directly-playable file needs no MSE on the host: it has the file on
-		// disk, so it plays it. Segmenting for our own playback would cost the
-		// host CPU to arrive at a worse copy of what it already has.
-		if (probe.tier === 'direct') {
-			objectUrl = URL.createObjectURL(file);
-			opts.video.src = objectUrl;
-		}
-		// Off disk we are on the file's timeline and the room is on the stream's;
-		// through our own origin we are on the stream's like everyone else.
-		state.setLeadIn(probe.tier === 'direct' ? next.leadInSec : 0);
-
-		opts.onSource({ title });
-		for (const link of net.links()) sendReady(link);
-		state.start();
-
-		// Tier-2 files have no such shortcut. After the guests have been told,
-		// not before: our own first frame waits on the encoder, and nobody else's
-		// should wait on ours. A failure here is ours alone too - the origin is
-		// up and the room is being served - so it is reported, not thrown as a
-		// rejection of a file that was accepted.
-		if (probe.tier !== 'direct') {
-			try {
-				await playThroughOrigin(next);
-			} catch (err) {
-				opts.onError(err as Error);
-			}
-		}
-		return probe;
+		return putOn(opened.bytes, null, opened);
 	};
 
 	return {
@@ -879,6 +986,7 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		// a fragment is the one part of a URL a browser never sends anywhere.
 		shareUrl: `${opts.origin}${resolve('/room/[id]', { id: rendezvous.code })}${shareLinkQuery(rendezvous.primary)}${roomHash(opts.secret)}`,
 		setFile,
+		setLink,
 		/**
 		 * Broadcast, not left to the roster. A guest still waiting for a file knows
 		 * us only by the name on our hello - the roster is not sent until there is a
@@ -908,6 +1016,7 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 			net.close();
 			void rendezvous.leave();
 			origin?.close();
+			remote?.close();
 			void stopOwnPlayback();
 		}
 	};

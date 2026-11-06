@@ -85,6 +85,47 @@ function fetchError(uri: string, cause: unknown, requestType: number): shaka.uti
 	);
 }
 
+/**
+ * Remembers which of a fetcher's rejections happened while `during()` held, so
+ * a player error can be traced to them afterwards.
+ *
+ * It exists because the obvious test is wrong. When the cause of a failed
+ * fetch is already on screen by name (the host's link has died), the player's
+ * own report of it is the same event told again, worse, and should not be
+ * shown. But asking "is the cause still true?" when the player's error event
+ * fires does not work: Shaka holds a streaming failure back behind a backoff
+ * before reporting it, by seconds and by more each time, so the event for a
+ * fetch that failed during an outage routinely arrives after the outage is
+ * over. The question has to be asked when the fetch fails, and the answer
+ * carried to the event. The rejection itself carries it: `fetchError` hands
+ * Shaka the very object the fetcher threw, and Shaka hands it back.
+ *
+ * `caused(err)` is true for a player error whose fetch is one of those.
+ */
+export function rememberFailuresWhile(
+	fetch: SegmentFetcher,
+	during: () => boolean
+): { fetch: SegmentFetcher; caused: (playerError: unknown) => boolean } {
+	const seen = new WeakSet<object>();
+	return {
+		fetch: async (repId, track, segIdx, signal) => {
+			try {
+				return await fetch(repId, track, segIdx, signal);
+			} catch (err) {
+				if (during() && typeof err === 'object' && err !== null) seen.add(err);
+				throw err;
+			}
+		},
+		caused: (playerError) => {
+			const e = playerError as { category?: unknown; data?: unknown } | null;
+			if (e?.category !== shaka.util.Error.Category.NETWORK || !Array.isArray(e.data)) return false;
+			// [uri, cause, requestType], as `fetchError` builds it.
+			const cause: unknown = e.data[1];
+			return typeof cause === 'object' && cause !== null && seen.has(cause);
+		}
+	};
+}
+
 async function run(
 	fetch: SegmentFetcher,
 	parsed: { repId: number; track: Track; segIdx: number },

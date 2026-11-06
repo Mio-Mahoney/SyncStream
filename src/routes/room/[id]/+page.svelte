@@ -13,11 +13,14 @@
 	import NowPlaying from '$lib/NowPlaying.svelte';
 	import PausedNotice from '$lib/PausedNotice.svelte';
 	import Presence from '$lib/Presence.svelte';
+	import SourceNotice from '$lib/SourceNotice.svelte';
 	import WaitingRoom from '$lib/WaitingRoom.svelte';
 	import { roomPhase } from '$lib/room/phase';
 	import FaultNotice from '$lib/FaultNotice.svelte';
 	import { fallbackName, readName, saveName } from '$lib/identity';
 	import { tierMessage } from '$lib/media/probe';
+	import type { Link } from '$lib/media/remote';
+	import type { ProbeResult } from '$lib/media/types';
 	import { FaultError, faultOf, type Fault } from '$lib/protocol/control';
 	import { isDebug, exposeTestOracle, stats } from '$lib/stats.svelte';
 	import { startHostRoom, type HostRoom } from '$lib/room/host';
@@ -76,6 +79,14 @@
 	 * not happen - which, for a guest, is the only account they get.
 	 */
 	let switchFailed = $state<{ title: string; fault: Fault } | null>(null);
+	/**
+	 * The film on is being read off a link, and the link has stopped giving the
+	 * host bytes. Both roles hold it, because both are watching the same film
+	 * run out: without it the only account anyone gets is the barrier naming
+	 * whichever guest's buffer emptied first. Null again once the link answers,
+	 * or another film goes on.
+	 */
+	let sourceFault = $state<Fault | null>(null);
 	/**
 	 * Guests whose browser refused the film, by peer, with what it said. Host
 	 * only: a guest's own refusal is in `error` on their screen. Each entry is
@@ -376,6 +387,7 @@
 				film = title;
 				ready = true;
 				changing = false;
+				sourceFault = null;
 				// A film that has just been put on has not played for anyone yet, so
 				// the barrier's opening buffer is nobody falling behind - the same
 				// distinction the first film gets, which a latch would lose on the
@@ -384,6 +396,7 @@
 			},
 			onError: (e) => (error = e.message),
 			onSwitchFailed: (title, fault) => (switchFailed = { title, fault }),
+			onSourceFault: (fault) => (sourceFault = fault),
 			onCannotPlay: (guest, fault) => {
 				const rest = cannotPlay.filter((c) => c.peerId !== guest.peerId);
 				cannotPlay = fault ? [...rest, { ...guest, fault }] : rest;
@@ -457,6 +470,7 @@
 			onCompany: (r) => (company = r),
 			onUnplayable: (fault) => (unplayable = fault),
 			onSwitchFailed: (title, fault) => (switchFailed = { title, fault }),
+			onSourceFault: (fault) => (sourceFault = fault),
 			onWaiting: (on, you) => {
 				waitingOn = on;
 				waitingOnYou = you;
@@ -500,13 +514,13 @@
 	 * appears from nothing, shoved the panel and the picker 40px down the page at
 	 * the exact moment the host committed to a file.
 	 */
-	async function onFile(file: File) {
+	async function putOn(set: (h: HostRoom) => Promise<ProbeResult>) {
 		if (!host) return;
 		reading = true;
 		unplayable = null;
 		switchFailed = null;
 		try {
-			const probe = await host.setFile(file);
+			const probe = await set(host);
 			// Assigned either way: a second film that plays off disk has to retire
 			// the first one's note, not inherit it.
 			converting = probe.tier === 'direct' ? '' : tierMessage(probe, true);
@@ -520,6 +534,9 @@
 			reading = false;
 		}
 	}
+
+	const onFile = (file: File) => putOn((h) => h.setFile(file));
+	const onLink = (link: Link) => putOn((h) => h.setLink(link));
 
 	// Guests send intent; the host decides and broadcasts (PLAN.md 4.9).
 	function togglePlay() {
@@ -710,6 +727,7 @@
 		<InvitePanel {shareUrl} {guests} {name} onRename={rename} />
 		<FilePicker
 			{onFile}
+			{onLink}
 			onReject={(fault) => (unplayable = fault)}
 			busy={reading}
 			rejected={unplayable}
@@ -803,7 +821,13 @@
 				what makes it true: `pausedBy` is the last person to have stopped the
 				film, which stops explaining anything the moment it runs again.
 			-->
-			{#if waitingOn.length || waitingOnYou}
+			{#if sourceFault && (waitingOn.length || waitingOnYou)}
+				<!--
+					The barrier is holding the film, and the link is why. Its own banner
+					would name a guest (SourceNotice says what is wrong with that).
+				-->
+				<SourceNotice host={isHost} />
+			{:else if waitingOn.length || waitingOnYou}
 				<BarrierNotice on={waitingOn} you={waitingOnYou} {started} />
 			{:else if !playing && pausedBy && !pausedByYou}
 				<PausedNotice by={pausedBy} />
@@ -878,6 +902,23 @@
 				/>
 			</div>
 		{/if}
+		<!--
+			This one IS about the film that is on, and still sits under it: the
+			picture is fine for as long as the buffer lasts, and the note is what
+			turns the stop that follows from a mystery into something expected.
+			Worded per reader, since only one of them can do anything about it.
+		-->
+		{#if ready && sourceFault}
+			<div class="mt-3">
+				<FaultNotice
+					fault={sourceFault}
+					lead={isHost
+						? 'The link this video is streaming from has stopped working. It plays until what has already loaded runs out.'
+						: "The host's link to this video has stopped working. It plays until what has already loaded runs out."}
+					testid="source-fault"
+				/>
+			</div>
+		{/if}
 		{#if isHost && ready}
 			{#each cannotPlay as c (c.peerId)}
 				<div class="mt-3">
@@ -918,6 +959,7 @@
 		<div bind:this={changePicker} class="mt-6 flex w-full flex-col items-center">
 			<FilePicker
 				{onFile}
+				{onLink}
 				onReject={(fault) => (unplayable = fault)}
 				busy={reading}
 				rejected={unplayable}

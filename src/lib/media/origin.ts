@@ -10,6 +10,7 @@
 
 import { buildMpd, frameRateAttr } from './manifest';
 import { createSource } from './source';
+import type { ByteSource } from './bytes';
 import { createLadder, type Ladder } from './ladder';
 import {
 	LADDER,
@@ -28,7 +29,7 @@ import type { Track } from '$lib/protocol/control';
  * `availableRungs()` riding the control channel onto Shaka's abr.restrictions
  * (PLAN.md 4.5), which is the same guarantee by the mechanism the plan names.
  */
-export async function createOrigin(file: File, probe: ProbeResult): Promise<Origin> {
+export async function createOrigin(file: ByteSource, probe: ProbeResult): Promise<Origin> {
 	if (probe.tier === 'reject') {
 		throw new Error(probe.reason);
 	}

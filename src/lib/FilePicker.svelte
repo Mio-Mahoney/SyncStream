@@ -1,18 +1,29 @@
 <script lang="ts">
 	/**
-	 * The host's first move: hand the room a file off local disk.
+	 * The host's first move: hand the room a film, as a file off local disk or
+	 * as a link to one.
 	 *
 	 * Drops land anywhere in the window rather than only on the box. Aiming a
 	 * dragged file at a small target is the fiddly part of drag-and-drop, and
 	 * there is nothing else on this page a file could sensibly be dropped onto.
+	 *
+	 * The link field sits under the box and is the lesser of the two on purpose:
+	 * a file always works and a link works only when its server allows it, so
+	 * the page should not read as though they were equals.
 	 */
 
 	import FaultNotice from '$lib/FaultNotice.svelte';
-	import type { Fault } from '$lib/protocol/control';
+	import { parseLink, type Link } from '$lib/media/remote';
+	import { faultOf, type Fault } from '$lib/protocol/control';
 
 	type Props = {
 		onFile: (file: File) => void;
-		/** Anything we can answer without touching the probe: folders, non-video, several at once. */
+		/** A link that is worth trying. Whether its server will answer is the engine's to find out. */
+		onLink: (link: Link) => void;
+		/**
+		 * Anything we can answer without touching the probe or the network:
+		 * folders, non-video, several at once, something that is not a link.
+		 */
 		onReject: (fault: Fault) => void;
 		/** A file is being read. Picking a second one now would race the first. */
 		busy?: boolean;
@@ -30,12 +41,13 @@
 		rejected?: Fault | null;
 	};
 
-	let { onFile, onReject, busy = false, rejected = null }: Props = $props();
+	let { onFile, onLink, onReject, busy = false, rejected = null }: Props = $props();
 
 	const notVideo = (detail: string): Fault => ({ code: 'not-video', detail });
 
 	let dragging = $state(false);
 	let chosen = $state('');
+	let pasted = $state('');
 
 	/**
 	 * dragenter/dragleave fire for every element the pointer crosses, so a plain
@@ -117,6 +129,20 @@
 		chosen = file.name;
 		onFile(file);
 	}
+
+	function submitLink(e: SubmitEvent) {
+		e.preventDefault();
+		if (busy) return;
+		let link: Link;
+		try {
+			link = parseLink(pasted, location.protocol);
+		} catch (err) {
+			onReject(faultOf(err, 'link'));
+			return;
+		}
+		chosen = link.name;
+		onLink(link);
+	}
 </script>
 
 <svelte:window
@@ -197,6 +223,36 @@
 			<span class="mt-1 block text-sm text-moonstone-800">It never leaves your machine.</span>
 		{/if}
 	</label>
+
+	<!--
+		Kept through a rejection, text and all: the commonest fix for a link that
+		would not open is an edit to it, and a field that emptied itself would
+		make the host find and paste the whole address again to change one part.
+	-->
+	<form class="mt-3 flex w-full gap-2" onsubmit={submitLink} data-testid="link-form">
+		<input
+			bind:value={pasted}
+			placeholder="Or paste a link to an MP4"
+			aria-label="Link to a video file"
+			inputmode="url"
+			autocapitalize="off"
+			autocomplete="off"
+			spellcheck="false"
+			disabled={busy}
+			data-testid="link-input"
+			class="min-w-0 flex-1 rounded border border-moonstone-300 bg-white/75 px-3 py-2 font-mono text-sm outline-none focus:border-moonstone-500 disabled:opacity-60"
+		/>
+		<button
+			type="submit"
+			disabled={busy || !pasted.trim()}
+			data-testid="link-submit"
+			class="shrink-0 rounded border border-moonstone-400 px-4 py-2 transition hover:border-moonstone-500 hover:bg-white/80 focus-visible:ring-2 focus-visible:ring-moonstone-500 focus-visible:outline-none disabled:opacity-40 disabled:hover:border-moonstone-400 disabled:hover:bg-transparent"
+			>Play link</button
+		>
+	</form>
+	<p class="mt-1 text-sm text-moonstone-800">
+		Your browser fetches it and streams it to the room from here.
+	</p>
 </div>
 
 <style>

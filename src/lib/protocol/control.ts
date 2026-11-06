@@ -51,6 +51,16 @@ export type FaultCode =
 	| 'not-video'
 	/** This browser cannot play the stream the host is serving. */
 	| 'unsupported-here'
+	/** What was pasted is not a link this page can try: malformed, the wrong scheme, a web page. */
+	| 'link'
+	/** The link's server answers, but does not let another site's page read the answer. */
+	| 'cors'
+	/** The link's server cannot be asked for part of the file, only all of it. */
+	| 'ranges'
+	/** Nothing answered at the link, or it stopped answering. */
+	| 'unreachable'
+	/** The link's server answered with an error: expired, missing, failing. */
+	| 'http'
 	| 'unknown';
 
 export type Fault = {
@@ -172,6 +182,23 @@ export type SwitchFailed = { t: 'switchFailed'; title: string; fault: Fault };
  * actually wrong, by name.
  */
 export type CannotPlay = { t: 'cannotPlay'; film: string; fault: Fault };
+
+/**
+ * The film is coming off a link, and the link has stopped giving the host
+ * bytes - or, with `fault` null, has started again.
+ *
+ * A local file cannot fail like this, which is why nothing said it before: a
+ * link can expire or its server can go away in the middle of a film, and what
+ * the room then sees is a film that plays out its buffer and stops, with the
+ * barrier naming whichever guest ran dry first as the one being waited on.
+ * That is the wrong account twice over. This is the right one, and it goes to
+ * everyone because nobody in the room can fix it but the host and everybody is
+ * watching it happen.
+ *
+ * Stamped with the film for the reason everything about a film is: a fault
+ * from the link behind the last film says nothing about this one.
+ */
+export type SourceFault = { t: 'sourceFault'; film: string; fault: Fault | null };
 
 export type SegReq = {
 	t: 'segReq';
@@ -329,6 +356,7 @@ export type ControlMessage =
 	| Unplayable
 	| SwitchFailed
 	| CannotPlay
+	| SourceFault
 	| SegReq
 	| SegErr
 	| SegCancel

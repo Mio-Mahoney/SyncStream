@@ -16,7 +16,11 @@ import {
 	playerAtEnd,
 	playerBufferAhead
 } from '$lib/media/shaka/config';
-import { registerSyncStreamScheme, unregisterSyncStreamScheme } from '$lib/media/shaka/scheme';
+import {
+	registerSyncStreamScheme,
+	rememberFailuresWhile,
+	unregisterSyncStreamScheme
+} from '$lib/media/shaka/scheme';
 import { fallbackName, remoteName } from '$lib/identity';
 import { createMesh, type Mesh } from '$lib/mesh/mesh';
 import { isFault, type ControlMessage, type Fault, type Track } from '$lib/protocol/control';
@@ -102,6 +106,12 @@ export type GuestRoomOptions = {
 	 * stays on. Rendered beside it, never in place of it.
 	 */
 	onSwitchFailed: (title: string, fault: Fault) => void;
+	/**
+	 * The host is reading this film off a link and the link has stopped giving
+	 * it bytes, or (null) has started again. The film plays out what it has and
+	 * then waits; this is why.
+	 */
+	onSourceFault: (fault: Fault | null) => void;
 	/**
 	 * Rendezvous found people in the room, and none of them is the host, for
 	 * long enough that it is not just slow. The host closed its tab after a
@@ -463,14 +473,21 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 			player = null;
 			return;
 		}
-		player.addEventListener('error', (e) =>
-			opts.onError(new Error(describePlaybackError((e as unknown as { detail?: unknown }).detail)))
-		);
+		// The host has already said its link is failing, by name. A segment
+		// that did not arrive because of it is not a second fault. Judged when
+		// the fetch fails, not when the player gets round to saying so (see
+		// rememberFailuresWhile).
+		const fetches = rememberFailuresWhile(mesh.fetch, () => sourceFaulted);
+		player.addEventListener('error', (e) => {
+			const detail = (e as unknown as { detail?: unknown }).detail;
+			if (fetches.caused(detail)) return;
+			opts.onError(new Error(describePlaybackError(detail)));
+		});
 
 		// PLAN.md 4.2: the scheme handler is a URI parser and a promise. Under
 		// Phase 5 the promise happens to prefer a peer, which Shaka neither
 		// knows nor cares about.
-		registerSyncStreamScheme(mesh.fetch);
+		registerSyncStreamScheme(fetches.fetch);
 
 		// ChannelStats.throughputBps is BYTES/sec; Shaka's
 		// abr.defaultBandwidthEstimate is BITS/sec. Seeding it with the wrong
@@ -576,6 +593,16 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 	 * still building the thing being torn down.
 	 */
 	let playback: Promise<void> = Promise.resolve();
+	/**
+	 * The film the host last said is on. Not `loadedFilmId`, which lags it by a
+	 * `load()`: news about the film can arrive while it is still being set up.
+	 */
+	let announcedFilmId: string | null = null;
+	/**
+	 * The host has said that film's link is failing. While it is, a segment that
+	 * does not arrive is that, and is not reported as a fault of its own.
+	 */
+	let sourceFaulted = false;
 	const queuePlayback = (filmId: string, mpd: string, duration: number, title: string) => {
 		const readyAt = performance.now();
 		playback = playback
@@ -690,6 +717,16 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 			case 'ready':
 				if (!fromHost) break;
 				if (typeof msg.film !== 'string' || typeof msg.mpd !== 'string') break;
+				// Another film, so another source: whatever was wrong with the last
+				// one's link is not this one's. Retired here, where the film's id is
+				// known, and not when playback comes up - the host tells a guest who
+				// walks in on a dead link straight after `ready`, which is well
+				// before `load()` has finished, and the later moment would erase it.
+				if (announcedFilmId !== msg.film && sourceFaulted) {
+					sourceFaulted = false;
+					opts.onSourceFault(null);
+				}
+				announcedFilmId = msg.film;
 				// Before the load this starts, so the first pick is windowed.
 				stats.availableRungs = cleanRungs(msg.rungs);
 				queuePlayback(
@@ -706,6 +743,20 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 
 			case 'switchFailed':
 				if (fromHost && isFault(msg.fault)) opts.onSwitchFailed(remoteTitle(msg.title), msg.fault);
+				break;
+
+			// About the film the host last announced and no other: one about a
+			// film that has since been replaced describes a link nobody is
+			// reading any more.
+			case 'sourceFault':
+				if (!fromHost || msg.film !== announcedFilmId) break;
+				if (msg.fault !== null && !isFault(msg.fault)) break;
+				sourceFaulted = msg.fault !== null;
+				opts.onSourceFault(msg.fault);
+				// The link is back. Our player stopped asking when its segments
+				// were refused (a failed request ends a VOD stream until it is told
+				// to try again), so it has to be told. A no-op if it never stopped.
+				if (msg.fault === null) player?.retryStreaming();
 				break;
 
 			case 'state':

@@ -1,7 +1,8 @@
 /**
- * Host origin: CMAF segments cut from the user's local File on demand
- * (PLAN.md 3, 4.1, Phase 2). This is the inversion the whole plan rests on --
- * the host serves byte ranges of its own disk, and never reads the file whole.
+ * Host origin: CMAF segments cut from the host's film on demand (PLAN.md 3,
+ * 4.1, Phase 2). This is the inversion the whole plan rests on -- the host
+ * serves byte ranges of a file it never reads whole, off its own disk or off a
+ * link (bytes.ts), and nothing below can tell which.
  *
  * Rep 0 (native passthrough) only. The Phase 4 ladder consumes these segments
  * as its encoder input, so the output has to be well-formed fMP4.
@@ -61,6 +62,7 @@ import {
 	type TrackIndex
 } from '$lib/media/types';
 import { INIT_SEGMENT, segKey, type Track } from '$lib/protocol/control';
+import type { ByteSource } from '$lib/media/bytes';
 
 /** mp4box does not export the box classes by name; borrow the type off the API. */
 type Trak = ReturnType<ISOFile['getTrackById']>;
@@ -255,7 +257,7 @@ class SegmentCache {
  * once the mdat header is parsed its size is known, so the next parse position
  * is already past it.
  */
-async function readMoov(file: File, iso: ISOFile): Promise<Movie> {
+async function readMoov(file: ByteSource, iso: ISOFile): Promise<Movie> {
 	let info: Movie | undefined;
 	// Read through a call so control-flow analysis does not narrow away the
 	// assignment that happens inside the callback.
@@ -267,7 +269,7 @@ async function readMoov(file: File, iso: ISOFile): Promise<Movie> {
 	let pos = 0;
 	while (pos < file.size) {
 		const end = Math.min(pos + INDEX_READ_BYTES, file.size);
-		const buf = await file.slice(pos, end).arrayBuffer();
+		const buf = await file.read(pos, end);
 		const next = iso.appendBuffer(MP4BoxBuffer.fromArrayBuffer(buf, pos));
 		const got = ready();
 		if (got) return got;
@@ -280,7 +282,7 @@ async function readMoov(file: File, iso: ISOFile): Promise<Movie> {
 	// the first buffer it needs to stay initialized.
 	for (let want = TAIL_START_BYTES; want < file.size * 2 && want <= TAIL_MAX_BYTES; want *= 2) {
 		const start = Math.max(0, file.size - want);
-		const buf = await file.slice(start, file.size).arrayBuffer();
+		const buf = await file.read(start, file.size);
 		iso.appendBuffer(MP4BoxBuffer.fromArrayBuffer(buf, start));
 		const got = ready();
 		if (got) return got;
@@ -540,7 +542,7 @@ function readRanges(samples: Sample[], from: number, to: number): { start: numbe
 	return merged;
 }
 
-export async function createSource(file: File, probe: ProbeResult): Promise<Source> {
+export async function createSource(file: ByteSource, probe: ProbeResult): Promise<Source> {
 	const iso = createFile(false); // discard mdat payloads: we feed sample bytes ourselves
 	const info = await readMoov(file, iso);
 
@@ -746,15 +748,16 @@ export async function createSource(file: File, probe: ProbeResult): Promise<Sour
 
 		try {
 			// The reads live inside the try because insertBuffer hands the parser a
-			// reference it keeps. A slice that rejects part-way through a segment --
-			// the file was moved or changed under us, which is a NotReadableError and
-			// a real thing to survive when we are serving one file for hours -- would
-			// otherwise strand every range already inserted. Nothing addresses those
+			// reference it keeps. A read that rejects part-way through a segment --
+			// the file was moved or changed under us (a NotReadableError), or the
+			// link it comes off stopped answering, both real things to survive when
+			// we are serving one film for hours -- would otherwise strand every
+			// range already inserted. Nothing addresses those
 			// bytes afterwards and nothing else clears them, so failures accumulate
 			// toward a resident copy of the whole file: the one thing this module
 			// exists not to hold.
 			for (const range of ranges) {
-				const buf = await file.slice(range.start, range.end).arrayBuffer();
+				const buf = await file.read(range.start, range.end);
 				if (closed) throw new Error('source: closed while reading');
 				const mp4buf = MP4BoxBuffer.fromArrayBuffer(buf, range.start);
 				// appendBuffer would re-run the box parser over media bytes; we only
