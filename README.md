@@ -2,7 +2,7 @@
 
 Open a video off your own disk and watch it together, in sync. Nothing uploads, nothing transcodes in the cloud, and there is no waiting for a download to finish before the first frame.
 
-**There is no backend.** The site is static, the media is peer-to-peer, and the host's own uplink is the only transport. Total fixed cost: zero. See [PLAN.md](PLAN.md) for why, and for what it cost to get there.
+**There is no backend.** The site is static, the media is peer-to-peer, and the host's own uplink is the only transport. Total fixed cost: zero.
 
 ## How it works
 
@@ -12,7 +12,7 @@ The film can also come from a link to an MP4 instead of the host's disk. The hos
 
 A link may also be a stream: an HLS playlist (`.m3u8`) whose pieces are MP4 fragments. The host passes the stream's own pieces on as the top rendition, untouched, and makes the lower ones from them as it does for a file; where the stream offers several renderings, the best one at or under 1080p that the host's browser plays is taken (`src/lib/media/hls.ts`, `src/lib/media/hls-source.ts`). A stream's pieces are files of their own, so its server needs CORS but not Range. Streams that cannot be relayed are refused by name: live, encrypted, MPEG-TS pieces, picture and sound in the same pieces, and recordings joined end to end. DASH manifests are not read.
 
-What it measures today, and how, is in [STATUS.md](STATUS.md). [PLAN.md](PLAN.md) is the design and its history; [REVIEW.md](REVIEW.md) is the review the current round of fixes worked through.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design and the rules the code relies on. [STATUS.md](STATUS.md) has the current performance measurements and the known gaps.
 
 ```
 src/lib/
@@ -88,15 +88,15 @@ The e2e tests drive real browser contexts and assert against `window.__syncstrea
 bash tests/fixtures/gen.sh --large   # ~2GB, gitignored, slow
 ```
 
-`tests/e2e/scale.spec.ts` is the acceptance measurement for PLAN.md Phase 2 and prints its numbers; `STATUS.md` records them.
+`tests/e2e/scale.spec.ts` measures time to first frame, seek time and memory against the large fixture and prints its numbers; `STATUS.md` records them.
 
 ## Rendezvous configuration
 
-Nostr and MQTT need no account and have no quota, so they work out of the box, and they are the whole production ladder. (Supabase Realtime was a third strategy once; it was removed after measurement, see `src/lib/rendezvous/transport.ts`.) A room announces on both at once and the invite link names the one that answered first, so a guest tries that one before walking the ladder.
+Nostr and MQTT need no account and have no quota, so they work out of the box, and they are the whole production ladder. A room announces on both at once and the invite link names the one that answered first, so a guest tries that one before walking the ladder.
 
 ## TURN configuration
 
-Rendezvous only introduces two peers; the connection itself still has to cross both NATs. Public STUN handles ordinary residential NAT, which is most of them. Symmetric NAT and CGNAT cannot be traversed that way and need TURN, which relays every byte and is therefore the only cost in this design that scales with usage -- so it is absent by default ([PLAN.md](PLAN.md) §9).
+Rendezvous only introduces two peers; the connection itself still has to cross both NATs. Public STUN handles ordinary residential NAT, which is most of them. Symmetric NAT and CGNAT cannot be traversed that way and need TURN, which relays every byte and is therefore the only cost in this design that scales with usage -- so it is absent by default.
 
 Whether you need it is a measurement, not a guess. Open a room with `?debug` and read **candidate type** on a real cross-network guest:
 
@@ -111,7 +111,7 @@ PUBLIC_TURN_USERNAME=...
 PUBLIC_TURN_CREDENTIAL=...
 ```
 
-TURN stays the fallback, never the default path (`iceTransportPolicy` is left at `all`), so directly-reachable peers never relay. Note these credentials ship inside a static bundle and are readable by anyone, so point them at something quota'd with short-lived credentials -- never a flat-rate relay you would mind strangers using. §9 has the coturn policy worth copying, including `denied-peer-ip` for RFC1918, since an open relay that reaches internal addresses is an SSRF pivot into your own network.
+TURN stays the fallback, never the default path (`iceTransportPolicy` is left at `all`), so directly-reachable peers never relay. Note these credentials ship inside a static bundle and are readable by anyone, so point them at something quota'd with short-lived credentials -- never a flat-rate relay you would mind strangers using. If you run coturn, use its own `max-bps` and quota settings with ephemeral credentials, and set `denied-peer-ip` for the RFC1918 and link-local ranges: an open relay that reaches internal addresses is an SSRF pivot into your own network.
 
 ## Platform support
 

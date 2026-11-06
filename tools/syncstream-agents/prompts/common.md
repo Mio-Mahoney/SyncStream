@@ -5,7 +5,7 @@ direct peer-to-peer media transport, bounded file reads, local transcoding,
 and static hosting. Distinguish signaling and STUN from media relaying;
 optional TURN changes the strict no-intermediary-media requirement.
 
-Read current README.md, applicable AGENTS.md, PLAN.md, FINISH-PLAN.md,
+Read current README.md, applicable AGENTS.md, docs/ARCHITECTURE.md, STATUS.md,
 package scripts, test configuration, and relevant source. Historical
 measurements and plan outcomes are claims to recheck, not present-day findings.
 Discover the repository layout rather than assuming paths exist.
