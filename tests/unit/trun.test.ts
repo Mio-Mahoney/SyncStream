@@ -30,7 +30,7 @@ function fragment(offsets: number[], version = 0, flags = 0x000a01): Uint8Array 
 	return buf;
 }
 
-describe('fixTrunVersions (REVIEW F-09)', () => {
+describe('fixTrunVersions', () => {
 	test('a trun with a negative composition offset becomes version 1', () => {
 		const out = fixTrunVersions(fragment([0, -512, 512]));
 		expect(out[24]).toBe(1);

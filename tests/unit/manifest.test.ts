@@ -46,7 +46,7 @@ describe('buildMpd', () => {
 		audio: { index: index('audio', 48_000), reps: [audioRep] }
 	});
 
-	test('REVIEW F-18: the audio set carries exactly the representations it was given', () => {
+	test('the audio set carries exactly the representations it was given', () => {
 		const audioSet = /<AdaptationSet[^>]*contentType="audio"[\s\S]*?<\/AdaptationSet>/.exec(mpd)!;
 		expect(audioSet[0].match(/<Representation /g)?.length).toBe(1);
 	});

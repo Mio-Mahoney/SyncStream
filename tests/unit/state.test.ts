@@ -12,7 +12,7 @@ import {
 } from '$lib/sync/state';
 import { fakeVideo } from './fake-video';
 
-describe('HostState.snapshot (REVIEW F-14)', () => {
+describe('HostState.snapshot', () => {
 	test('a buffering host is not "playing": the room must not extrapolate past it', () => {
 		const video = fakeVideo();
 		const sent: State[] = [];
@@ -71,7 +71,7 @@ const state = (over: Partial<State>): State => ({
 });
 
 describe('GuestSync', () => {
-	test('REVIEW F-15: an authoritative pause is honoured while a seek is still in flight', () => {
+	test('an authoritative pause is honoured while a seek is still in flight', () => {
 		const video = fakeVideo();
 		const sync = new GuestSync(video, measuredClock());
 		video.paused = false;
@@ -81,7 +81,7 @@ describe('GuestSync', () => {
 		expect(video.paused).toBe(true);
 	});
 
-	test('REVIEW F-15: a newer seek supersedes one in flight; drift during the seek does not', () => {
+	test('a newer seek supersedes one in flight; drift during the seek does not', () => {
 		const video = fakeVideo();
 		const sync = new GuestSync(video, measuredClock());
 		// A far seek the host announced at t=100.
@@ -147,7 +147,7 @@ describe('ReadinessBarrier', () => {
 		expect(resumes()).toBe(1);
 	});
 
-	test('REVIEW F-02: an end-ready guest never blocks, however little is left', () => {
+	test('an end-ready guest never blocks, however little is left', () => {
 		const { barrier, pauses } = make();
 		barrier.report('a', 'Ann', 0.3, true);
 		expect(pauses).toEqual([]);
@@ -162,7 +162,7 @@ describe('ReadinessBarrier', () => {
 		expect(barrier.waitingOn.map((p) => p.peerId)).toEqual(['a']);
 	});
 
-	test('REVIEW F-17: rearm after an override does not re-pause on pre-seek evidence', () => {
+	test('rearm after an override does not re-pause on pre-seek evidence', () => {
 		const { barrier, pauses } = make();
 		barrier.report('a', 'Ann', 0);
 		expect(pauses.length).toBe(1);
@@ -175,7 +175,7 @@ describe('ReadinessBarrier', () => {
 		expect(pauses.length).toBe(2);
 	});
 
-	test('REVIEW F-08: a removed guest stops holding the room', () => {
+	test('a removed guest stops holding the room', () => {
 		const { barrier, resumes } = make();
 		barrier.report('a', 'Ann', 0);
 		barrier.remove('a');

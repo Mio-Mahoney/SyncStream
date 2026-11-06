@@ -127,7 +127,7 @@ test.describe(() => {
 	 * exceeds the uplink. Media time is checked across the hold because
 	 * `playing` is only `!video.paused`, which stays true through a stall.
 	 */
-	test('PHASE 5 CRITERION (open): four guests hold native past the host uplink', async ({
+	test('mesh target (open): four guests hold native past the host uplink', async ({
 		page,
 		browser
 	}) => {
@@ -136,7 +136,7 @@ test.describe(() => {
 		// well under what native needs, and the room never has all four on native
 		// at once. When mesh coverage improves this becomes an unexpected pass and
 		// has to be promoted to a plain test.
-		test.fail(true, 'mesh coverage is ~20%; the room never holds native together (PLAN.md §11)');
+		test.fail(true, 'mesh coverage is ~20%; the room never holds native together');
 		// Convergence is slow and the hold runs after it; the describe's timeout
 		// would expire mid-measurement.
 		test.setTimeout(900_000);

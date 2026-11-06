@@ -125,7 +125,7 @@ test('a guest seek resolves quickly and both sides land together', async ({ page
 	// A guest sends intent; the host decides and broadcasts. The seek is timed to
 	// a landed frame, not to the playhead being assigned.
 	const seekMs = await landedSeek(guest, 40);
-	expect(seekMs, 'a landed seek, as PLAN.md Phase 2 states it').toBeLessThan(2000);
+	expect(seekMs, 'a landed seek, under 2s').toBeLessThan(2000);
 
 	await until(
 		() => videoTime(page),

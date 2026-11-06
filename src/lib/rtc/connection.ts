@@ -93,7 +93,7 @@ export function createPeerNetwork(sessions: RendezvousSession[]): PeerNetwork {
 			raise(
 				new Error(
 					`rtc: ${session.strategy} exposed no RTCPeerConnection for peer ${peerId}; ` +
-						'the media path cannot be built on this session (PLAN.md 10)'
+						'the media path cannot be built on this session'
 				)
 			);
 			return;

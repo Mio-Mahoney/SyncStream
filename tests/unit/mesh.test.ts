@@ -14,7 +14,7 @@ function fragment(tag: number, size = 64): Uint8Array {
 
 const noAbort = new AbortController().signal;
 
-describe('host tracker (REVIEW F-04)', () => {
+describe('host tracker', () => {
 	test('claims are scoped to the film on: setFilm forgets them, and a stale have is ignored', () => {
 		const g1 = fakeLink('g1');
 		const g2 = fakeLink('g2');
@@ -60,7 +60,7 @@ describe('host tracker (REVIEW F-04)', () => {
 });
 
 describe('guest mesh', () => {
-	test('serve refuses a request for another film even when the key is cached (REVIEW F-04)', async () => {
+	test('serve refuses a request for another film even when the key is cached', async () => {
 		const host = fakeLink('host');
 		const net = fakeNetwork([host]);
 		const bytes = fragment(1);

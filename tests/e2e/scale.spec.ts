@@ -100,7 +100,7 @@ test.describe(() => {
 		const line = (k: string, v: string) => `  ${k.padEnd(22)}: ${v}`;
 		console.log(
 			[
-				`\nPLAN.md 11 measurements (fixture ${sizeGb.toFixed(2)} GB):`,
+				`\nScale measurements (fixture ${sizeGb.toFixed(2)} GB):`,
 				line('time to first frame', `${first.ttff!.toFixed(0)} ms (painted frame)`),
 				line(`seek to ${target}s (landed)`, `${seekMs} ms`),
 				line(

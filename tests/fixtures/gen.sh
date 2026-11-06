@@ -88,7 +88,7 @@ echo "==> moov-at-end.mp4 - exercises the tail-read path"
 ffmpeg -y -loglevel error $(src_video 30 1280x720 30) $(src_audio 30) \
 	$h264_common -c:a aac -b:a 128k moov-at-end.mp4
 
-echo "==> ac3-audio.mp4 - THE 4.4 CASE: browsers cannot decode AC-3"
+echo "==> ac3-audio.mp4 - browsers cannot decode AC-3"
 # Common in MP4s remuxed from MKV. The audio has to be transcoded.
 # shellcheck disable=SC2046
 ffmpeg -y -loglevel error $(src_video 30 1280x720 30) $(src_audio 30) \
@@ -140,7 +140,7 @@ ffmpeg -y -loglevel error -i tiny-60s.mp4 -t 10 -c copy \
 hls
 
 if [[ "${1:-}" == "--large" ]]; then
-	echo "==> large-2gb.mp4 (gitignored, slow) - the Phase 0 reproduction file"
+	echo "==> large-2gb.mp4 (gitignored, slow) - 30 minutes of 1080p for the scale tests"
 	# shellcheck disable=SC2046
 	ffmpeg -y -loglevel error $(src_video 1800 1920x1080 30) $(src_audio 1800) \
 		-c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 60 -keyint_min 60 -sc_threshold 0 \

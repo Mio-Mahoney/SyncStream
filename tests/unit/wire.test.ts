@@ -58,14 +58,14 @@ describe('Reassembler', () => {
 		expect(r.push(frame(1, 1, 2, 4))?.byteLength).toBe(8);
 	});
 
-	test('REVIEW F-03: partial transfers under fresh ids cannot grow without bound', () => {
+	test('partial transfers under fresh ids cannot grow without bound', () => {
 		const r = new Reassembler();
 		for (let id = 0; id < 10_000; id++) r.push(frame(id, 0, 2, 1024));
 		expect(r.pendingCount).toBeLessThanOrEqual(MAX_PENDING_REQUESTS);
 		expect(r.pendingBytes).toBeLessThanOrEqual(MAX_PENDING_REQUESTS * 1024);
 	});
 
-	test('REVIEW F-03: pending bytes are capped even across few requests', () => {
+	test('pending bytes are capped even across few requests', () => {
 		const r = new Reassembler(1000, 4 * CHUNK_BYTES);
 		// Two requests each holding three full chunks of a four-chunk transfer.
 		for (let i = 0; i < 3; i++) r.push(frame(1, i, 4, CHUNK_BYTES));
@@ -76,7 +76,7 @@ describe('Reassembler', () => {
 		expect(r.push(frame(2, 3, 4, CHUNK_BYTES))?.byteLength).toBe(4 * CHUNK_BYTES);
 	});
 
-	test('REVIEW F-03: a frame claiming many chunks while sending none costs nothing', () => {
+	test('a frame claiming many chunks while sending none costs nothing', () => {
 		const r = new Reassembler();
 		// 4096 claimed chunks is past the payload cap and refused outright; 1000
 		// is inside it, so those frames have to be bounded by the pending cap.

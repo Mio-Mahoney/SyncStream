@@ -4,7 +4,7 @@ import { manifestRungs, rungWindow } from '$lib/media/shaka/rungs';
 const reps = (playable: boolean[]) =>
 	[1080, 720, 480, 360].map((height, i) => ({ repId: i, height, playable: playable[i] }));
 
-describe('rungWindow (REVIEW F-10)', () => {
+describe('rungWindow', () => {
 	test('no warmth known: no window', () => {
 		expect(rungWindow(reps([true, true, true, true]), [])).toBeNull();
 	});
