@@ -19,9 +19,8 @@ export default tseslint.config(
 		}
 	},
 	{
-		// eslint-plugin-svelte points svelte-eslint-parser at rune modules
-		// (*.svelte.ts) as well as components, but never sets the inner parser.
-		// Without this the TypeScript in src/lib/stats.svelte.ts fails to parse.
+		// eslint-plugin-svelte does not set the inner parser for rune modules
+		// (*.svelte.ts), so TypeScript in them fails to parse without this.
 		files: ['**/*.svelte', '**/*.svelte.ts', '**/*.svelte.js'],
 		languageOptions: {
 			parserOptions: {
@@ -30,9 +29,7 @@ export default tseslint.config(
 		}
 	},
 	{
-		// `.claude/` holds git worktrees -- other full checkouts of this repo -- so
-		// without it eslint lints every nested worktree's source and minified build
-		// output. `.agents/`/`.gnhf/` are installed-skill and session state.
+		// .claude/ holds git worktrees (full nested checkouts); the others are local tool state.
 		ignores: ['build/', '.svelte-kit/', 'dist/', '.claude/', '.agents/', '.gnhf/']
 	}
 );

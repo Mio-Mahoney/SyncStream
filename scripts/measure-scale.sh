@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Runs the PLAN.md Phase 2 acceptance measurement (tests/e2e/scale.spec.ts)
-# N times and summarises, so the numbers STATUS.md quotes are a distribution
-# on an otherwise idle machine rather than one lucky run.
+# Runs the scale measurement (tests/e2e/scale.spec.ts) N times and prints
+# min/median/mean/max, so the numbers in STATUS.md are a distribution.
 #
 #   scripts/measure-scale.sh 10
 #
 # Needs tests/fixtures/large-2gb.mp4 (bash tests/fixtures/gen.sh --large).
-# Each run appends one line to $SCALE_LOG; the summary is computed from it.
+# Each run appends one line to $SCALE_LOG.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -17,8 +16,7 @@ export SCALE_LOG="$log"
 
 for i in $(seq 1 "$runs"); do
 	echo "==> run $i of $runs"
-	# One run per Playwright invocation so each gets a fresh browser; the
-	# webServer is reused across them (reuseExistingServer).
+	# One Playwright invocation per run, so each gets a fresh browser.
 	caffeinate -i bunx playwright test tests/e2e/scale.spec.ts --reporter=line >/dev/null 2>&1 || echo "    (assertion failed; the measurement is still logged)"
 done
 

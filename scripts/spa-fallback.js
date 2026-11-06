@@ -1,23 +1,9 @@
 /**
- * Duplicates the SPA shell to the filenames each static host looks for.
+ * Makes the build servable on GitHub Pages, which has no rewrite rules:
+ * - 404.html: Pages serves it for any unmatched path, so it must be the SPA shell.
+ * - .nojekyll: stops Jekyll stripping the underscore-prefixed `_app/` directory.
  *
- * `adapter-static` emits exactly one HTML file (`index.html`, the fallback --
- * nothing prerenders), and every route boots from it. Hosts disagree on how to
- * serve it for a path that has no file of its own, which is every room URL:
- *
- * - Cloudflare Pages / Netlify read `static/_redirects` and rewrite to the
- *   shell. Nothing needed here.
- * - GitHub Pages has no rewrite rules at all. Its only SPA hook is that an
- *   unmatched path serves `404.html`, so the shell has to exist under that name
- *   too. The status line reads 404 while the page works, which is cosmetic: the
- *   client router owns the path either way.
- * - `.nojekyll` stops Pages from running the tree through Jekyll, which strips
- *   underscore-prefixed directories -- and SvelteKit puts every asset it builds
- *   in `_app/`. Without this the deploy is a blank page with 404s on every
- *   script, and the cause is invisible from the browser.
- *
- * Runs on every build rather than only in CI, so what is tested locally is what
- * deploys, and one build artifact is valid on any of these hosts.
+ * Cloudflare Pages and Netlify use static/_redirects instead and ignore both.
  */
 
 import { copyFileSync, writeFileSync } from 'node:fs';
