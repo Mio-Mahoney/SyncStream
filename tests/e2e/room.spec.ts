@@ -14,19 +14,14 @@ import {
 import { BASE } from './base';
 
 /**
- * PLAN.md Phase 2's acceptance criterion, at fixture scale.
- *
- * The plan states it against large-2gb.mp4 (time-to-first-frame under 5s, seek
- * under 2s). tiny-60s.mp4 is committed and 2GB is not, so this runs the same
- * assertions against the committed fixture; tests/fixtures/gen.sh --large
- * produces the real thing for the full-scale run.
+ * The streaming bars (first frame under 5s, seek under 2s) against the committed
+ * 60s fixture. scale.spec.ts runs them against a multi-GB file.
  */
 test('a guest joins and plays the host local file, in sync', async ({ page, context }) => {
 	const { code, secret, errors: hostErrors } = await openHost(page, 'tiny-60s.mp4');
 
 	const { page: guest, errors: guestErrors } = await openGuest(context, { code, secret });
 
-	// The guest must reach a first frame without the host uploading the file.
 	const ready = await until(
 		() => snapshot(guest),
 		(s) => s.ttff !== null,
@@ -38,7 +33,6 @@ test('a guest joins and plays the host local file, in sync', async ({ page, cont
 	expect(ready.ttff, 'time to first frame').toBeLessThan(5000);
 	expect(ready.role).toBe('guest');
 
-	// The transport is what the plan replaced PeerJS for.
 	const link = await until(
 		() => snapshot(guest),
 		(s) => s.iceState === 'connected' || s.iceState === 'completed',
@@ -46,12 +40,11 @@ test('a guest joins and plays the host local file, in sync', async ({ page, cont
 			what: 'ICE to connect'
 		}
 	);
-	// PLAN.md 9: this is the measurement that decides TURN.
+	// The candidate type is the measurement of whether a TURN server is needed.
 	expect(['host', 'srflx', 'prflx', 'relay']).toContain(link.candidateType);
 
 	await page.getByTestId('play').click();
 
-	// Both sides actually advance.
 	await until(
 		() => videoTime(guest),
 		(t) => t > 1,
@@ -63,7 +56,6 @@ test('a guest joins and plays the host local file, in sync', async ({ page, cont
 		{ what: 'the host playhead to advance' }
 	);
 
-	// PLAN.md Phase 3: the host is the authority and the guest follows its clock.
 	const synced = await until(
 		() => snapshot(guest),
 		(s) => s.playing && Math.abs(s.drift) < 0.5,
@@ -77,13 +69,9 @@ test('a guest joins and plays the host local file, in sync', async ({ page, cont
 });
 
 /**
- * The product is "send someone a link and watch together", so the link the host
- * actually copies has to be the link that works. Every other test here builds
- * the guest URL itself and would keep passing while the copied one 404s.
- *
- * `paths.base` is what makes this real rather than pedantic: the deployed site
- * lives under a path prefix, and a share link assembled without it is correct on
- * localhost and broken in production -- the one place it is ever used.
+ * Every other test builds the guest URL itself; this one follows the link the
+ * host copies. The deployed site lives under a path prefix (`paths.base`), so a
+ * link assembled without it works on localhost and breaks in production.
  */
 test('the link the host copies is the link a guest can actually open', async ({
 	page,
@@ -96,16 +84,15 @@ test('the link the host copies is the link a guest can actually open', async ({
 	const url = new URL(link);
 
 	expect(url.pathname, 'the invite link must carry the app base path').toBe(`${BASE}/room/${code}`);
-	// The key is what lets the holder in, and the fragment is the one part of a
-	// URL a browser never sends to the server hosting the page.
+	// The key goes in the fragment, the one part of a URL a browser never sends
+	// to the server hosting the page.
 	expect(url.hash, 'the invite link carries the room key in its fragment').toBe(`#k=${secret}`);
-	// PLAN.md 4.6: the link names the strategy that actually carried the room, so
-	// the guest tries the one the host is on first rather than walking the ladder.
+	// The link names the strategy that carried the room, so the guest tries that
+	// one first instead of walking the ladder.
 	expect(url.searchParams.get('s'), 'the link names the rendezvous strategy').toBeTruthy();
-	// A guest opening the share link must never be mistaken for a second host.
+	// A guest opening the link must not be mistaken for a second host.
 	expect(url.searchParams.get('create'), 'the invite link must not carry create=1').toBeNull();
 
-	// The real proof: follow that exact string, as a guest would.
 	const guest = await context.newPage();
 	await guest.goto(link);
 	const ready = await until(
@@ -135,13 +122,11 @@ test('a guest seek resolves quickly and both sides land together', async ({ page
 		{ what: 'playback to start' }
 	);
 
-	// A guest sends intent; the host decides and broadcasts (PLAN.md 4.9). The
-	// clock stops on a landed frame, not on the playhead being assigned, and
-	// the bound is PLAN.md Phase 2's own.
+	// A guest sends intent; the host decides and broadcasts. The seek is timed to
+	// a landed frame, not to the playhead being assigned.
 	const seekMs = await landedSeek(guest, 40);
 	expect(seekMs, 'a landed seek, as PLAN.md Phase 2 states it').toBeLessThan(2000);
 
-	// The host followed its own guest's intent, which is the authority model working.
 	await until(
 		() => videoTime(page),
 		(t) => t > 38 && t < 50,
@@ -152,13 +137,9 @@ test('a guest seek resolves quickly and both sides land together', async ({ page
 });
 
 /**
- * PLAN.md Phase 3's acceptance: "A deliberate 3 Mbps throttle on one guest trips
- * the barrier and the room recovers cleanly when it lifts."
- *
- * The plan says to apply that throttle with CDP Network.emulateNetworkConditions
- * (section 8). That does not work -- CDP does not shape WebRTC at all (measured:
- * 233 Mbps through a channel capped at 1.5 Mbps). We shape the host's own send
- * path instead, which is what a constrained uplink physically is.
+ * A starved guest trips the readiness barrier and the room recovers when the
+ * throttle lifts. CDP's Network.emulateNetworkConditions does not shape WebRTC,
+ * so the throttle is on the host's own send path.
  */
 test('a throttled guest trips the readiness barrier, and lifting it recovers', async ({
 	page,
@@ -179,27 +160,16 @@ test('a throttled guest trips the readiness barrier, and lifting it recovers', a
 		/^Guest \d+$/
 	);
 
-	// The claim under test is "a starved guest stops the room and is named",
-	// and it must not depend on which rung ABR happens to ride. The old 3 Mbps
-	// cap only starved the 2.5 Mbps 720p transcode, so the trip was a coin
-	// flip on rung roulette (~2 of 4 isolated baseline runs failed); a cap
-	// hard enough to starve every rung (100 kbps) instead wedged recovery,
-	// because no segment of any rung can finish inside the 15s host-fetch
-	// deadline at that rate.
-	//
-	// So the buffer is burned rather than drained: cap the uplink at 300 kbps
-	// -- starving every rung of this fixture (floor ~500 kbps) while leaving
-	// its smallest segments comfortably inside the fetch deadline -- and then
-	// seek the room past everything the guest pre-buffered. The guest lands on
-	// an empty buffer it can only refill at a starvation rate, and the barrier
-	// trips deterministically, whatever rung it was on.
+	// 300 kbps starves every rung of this fixture (the lowest is ~500 kbps), so the
+	// trip does not depend on which rung ABR picked, while the smallest segments
+	// still finish inside the 15s host-fetch deadline. At 100 kbps none do, and
+	// recovery wedges. Seeking past everything the guest pre-buffered lands it on
+	// an empty buffer, so the barrier trips without waiting for a drain.
 	await throttle(page, 300_000);
 	await page.getByTestId('play').click();
 	await page.getByTestId('seek').fill('45');
 	await page.getByTestId('seek').dispatchEvent('change');
 
-	// Starving the guest below 1s of buffer must stop the room and name who it
-	// is waiting for, rather than letting that guest silently desync.
 	const tripped = await until(
 		() => snapshot(page),
 		(s) => s.waitingOn.length > 0,
@@ -208,22 +178,15 @@ test('a throttled guest trips the readiness barrier, and lifting it recovers', a
 			timeout: 60_000
 		}
 	);
-	// Regression: this asserted only that the list was non-empty, which the bug it
-	// was meant to catch passed with flying colours. The barrier reports names, and
-	// the host looked those names up in a map keyed by peer id -- so every lookup
-	// missed and the banner read "Waiting for a guest" no matter who it waited for.
+	// The name, not just a non-empty list: the banner has to say who it waits for.
 	expect(tripped.waitingOn, 'the host names who it waits for').toContain(guestName);
 	await expect(page.getByTestId('waiting')).toHaveText(
 		new RegExp(`Waiting for ${guestName} to catch up`)
 	);
-	// Where the guest stood when the room stopped for it. Recovery below is
-	// measured as movement past here: "videoTime > 0.5" was already true from
-	// the seek to 45 and proved nothing about resuming (REVIEW T-04).
+	// Recovery below is measured as movement past where the guest was held.
 	const stoodAt = await videoTime(guest);
 
-	// The guest's half. "Waiting for Guest 412" is the one sentence Guest 412
-	// cannot act on, because nothing ever told them that is their name -- so the
-	// person whose stall froze the film read it as news about someone else.
+	// The guest is addressed as "you", not by a fallback name it was never told.
 	const guestNotice = guest.getByTestId('waiting');
 	await expect(guestNotice).toHaveAttribute('data-you', 'true');
 	await expect(guestNotice).toContainText('Waiting for you to catch up');
@@ -232,8 +195,7 @@ test('a throttled guest trips the readiness barrier, and lifting it recovers', a
 	// The host is never one of the guests the barrier waits on.
 	await expect(page.getByTestId('waiting')).toHaveAttribute('data-you', 'false');
 
-	// Recovery is the half that is easy to get wrong: the room must un-stick
-	// itself once the guest catches up, with no user action.
+	// The room must resume on its own once the guest catches up.
 	await throttle(page, null);
 	await until(
 		() => snapshot(page),
@@ -253,28 +215,17 @@ test('a throttled guest trips the readiness barrier, and lifting it recovers', a
 		(s) => s.playing && Math.abs(s.drift) < 0.5,
 		{ what: 'the resumed guest to be back in sync', timeout: 30_000 }
 	);
-	// Both notices clear. A banner telling a guest they are behind, left up over a
-	// film that is playing again, is the shape of bug iteration 8 found on the
-	// unplayable path: a one-way announcement with no "never mind" is a latch.
 	await expect(guestNotice).toBeHidden();
 	await expect(page.getByTestId('waiting')).toBeHidden();
 });
 
 /**
- * The barrier's other half, and the one everybody hits: it holds the room open
- * before anyone has watched anything, because a guest arrives with an empty
- * buffer and that is simply the way in.
+ * The barrier also holds the room before anything has played, while a new
+ * guest's buffer fills. That wait has its own wording, distinct from a mid-film
+ * stall.
  *
- * Regression: it said the same thing there as it does for a mid-film stall, so
- * the first thing every new guest read - within a second of the host picking a
- * file, over a film that had never played a frame - was "Your connection fell
- * behind. The film starts again on its own once it catches up." Every clause of
- * that is false during the opening buffer, and it opens a watch party by
- * blaming the guest's connection for a stall that has not happened.
- *
- * The throttle is what makes the wait long enough to assert against rather than
- * a ~2s flicker. It goes on before the file, so it shapes the opening buffer -
- * which is the moment under test - rather than a recovery from it.
+ * The throttle goes on before the file so that it shapes the opening buffer and
+ * the wait lasts long enough to assert against.
  */
 test('a guest loading the opening is not told their connection fell behind', async ({
 	page,
@@ -295,10 +246,7 @@ test('a guest loading the opening is not told their connection fell behind', asy
 	await throttle(page, 400_000);
 	await page.getByTestId('file-input').setInputFiles(fixture('tiny-60s.mp4'));
 
-	// The guest's half, and their first impression of the room. What the guest
-	// must NOT be told leads, because that is the defect: these three are the
-	// exact words the banner used to open a watch party with, and each one of
-	// them is a claim about a stall that has not happened.
+	// None of the mid-film stall wording may appear during the opening buffer.
 	const guestNotice = guest.getByTestId('waiting');
 	await expect(guestNotice).toBeVisible({ timeout: 60_000 });
 	await expect(guestNotice).not.toContainText('fell behind');
@@ -307,21 +255,16 @@ test('a guest loading the opening is not told their connection fell behind', asy
 	await expect(guestNotice).toContainText('Still loading the film for you');
 	await expect(guestNotice).toHaveAttribute('data-started', 'false');
 	await expect(guestNotice).toHaveAttribute('data-you', 'true');
-	// Pinned because it is how the fix could regress into passing trivially: the
-	// banner must still be addressed to the guest, not withheld from them
-	// because the honest wording was hard.
+	// The notice must still be addressed to the guest, not just withheld.
 	await expect(guest.getByTestId('waiting-you')).toBeVisible();
 	await expect(guestNotice).not.toContainText(guestName);
 
-	// The host's half: "waiting for X to catch up" over a film nobody has played
-	// reads as a friend with a bad connection, when it is the normal way in.
 	const hostNotice = page.getByTestId('waiting');
 	await expect(hostNotice).not.toContainText('catch up');
 	await expect(hostNotice).toHaveText(new RegExp(`Still loading the film for ${guestName}\\.`));
 	await expect(hostNotice).toHaveAttribute('data-started', 'false');
 
-	// And it is only the pre-roll wording that changed: once the film has played
-	// for this reader, a stall is a stall again.
+	// Once the film has played, a stall gets the mid-film wording.
 	await throttle(page, null);
 	await page.getByTestId('play').click();
 	await until(
@@ -329,7 +272,8 @@ test('a guest loading the opening is not told their connection fell behind', asy
 		(t) => t > 0.5,
 		{ what: 'the guest to start playing' }
 	);
-	/** The old 3 Mbps cap passed on the EOF deadlock, not a genuine mid-film stall. */
+	// The trip has to be a real mid-film stall, hence the `mediaTime < 50` below:
+	// a trip at the end of the file does not count.
 	await throttle(page, 400_000);
 	await expect(guestNotice).toBeHidden();
 	await expect(hostNotice).toBeHidden();
@@ -346,11 +290,8 @@ test('a guest loading the opening is not told their connection fell behind', asy
 });
 
 /**
- * The host learns the duration from the file it opened, and a guest is told it
- * over the wire. Regression: the host only ever read it from `timeupdate`,
- * which does not fire until playback starts, so the total showed 0:00 and the
- * seek bar was pinned to max=0 -- the host could not scrub to a starting point
- * without first playing from the top.
+ * The host knows the duration from the file it opened, not from `timeupdate`,
+ * which does not fire until playback starts.
  */
 test('the host can scrub before playing anything', async ({ page }) => {
 	await openHost(page, 'tiny-60s.mp4');
@@ -360,7 +301,6 @@ test('the host can scrub before playing anything', async ({ page }) => {
 	await expect(page.getByTestId('seek')).toHaveAttribute('max', '60');
 	await expect(page.getByTestId('seek')).toBeEnabled();
 
-	// Nothing has played, so this is a seek from a standing start.
 	expect(await videoTime(page)).toBe(0);
 	await page.getByTestId('seek').fill('30');
 	await page.getByTestId('seek').dispatchEvent('change');
@@ -375,7 +315,6 @@ test('the host can scrub before playing anything', async ({ page }) => {
 	await expect(page.getByTestId('elapsed')).toHaveText('0:30');
 });
 
-/** The video, not the button, is what a viewer is looking at. */
 test('keyboard shortcuts drive playback', async ({ page }) => {
 	await openHost(page, 'tiny-60s.mp4');
 	await expect(page.getByTestId('video')).toBeVisible({ timeout: 45_000 });
@@ -403,19 +342,14 @@ test('keyboard shortcuts drive playback', async ({ page }) => {
 });
 
 /**
- * The other half of the shortcuts: what they must NOT reach. Space is how a
- * keyboard works a button, so a room that takes Space for playback takes it
- * from every control in the room - the click never happens and the film moves
- * instead. Enter hides this in the tests above, which press keys with nothing
- * focused; a keyboard viewer has something focused by definition.
+ * Space is also how a keyboard works a focused button, so the playback shortcut
+ * must not take it from one. The test above presses keys with no control focused.
  */
 test('space works the control under the keyboard, not the film behind it', async ({ page }) => {
 	await openHost(page, 'tiny-60s.mp4');
 	await expect(page.getByTestId('video')).toBeVisible({ timeout: 45_000 });
 	const paused = () => page.evaluate(() => document.querySelector('video')!.paused);
 
-	// "Change video" is the plainest case: a control whose whole job is to open
-	// something, sitting next to a film it must not touch.
 	await page.getByTestId('change-video').focus();
 	await page.keyboard.press(' ');
 	await expect(
@@ -424,15 +358,13 @@ test('space works the control under the keyboard, not the film behind it', async
 	).toBeVisible();
 	expect(await paused(), 'and must not reach the film behind it').toBe(true);
 
-	// Mute, because it is on the bar itself: the shortcut and the control are
-	// inches apart and the wrong one firing is the same class of bug.
 	await page.getByTestId('mute').focus();
 	await page.keyboard.press(' ');
 	expect(await page.evaluate(() => document.querySelector('video')!.muted)).toBe(true);
 	expect(await paused(), 'space on mute is not a play button').toBe(true);
 
-	// The arrows are not the browser's to take, so a focused button keeps them:
-	// clicking play leaves it focused, and seeking from there is still a seek.
+	// A button does nothing with the arrow keys, so they still seek while one is
+	// focused. Clicking play leaves it focused.
 	await page.getByTestId('play').click();
 	await until(paused, (p) => !p, { what: 'the film to start' });
 	const before = await videoTime(page);
@@ -446,7 +378,7 @@ test('space works the control under the keyboard, not the film behind it', async
 	);
 });
 
-/** How far the control bar runs past its own box. Anything over 0 is off the end. */
+/** How far the control bar's content overflows its box, in px. 0 means it fits. */
 const barOverflow = (page: Page) =>
 	page.evaluate(() => {
 		const bar = document.querySelector('[data-testid="seek"]')!.parentElement!;
@@ -461,12 +393,8 @@ const controlWidth = (page: Page, testid: string) =>
 	);
 
 /**
- * Regression: the bar was a single unwrapping row whose fixed parts needed
- * ~454px before the seek got a pixel, and the seek could not shrink under a
- * range input's ~129px intrinsic width. On a 390px phone that put the volume
- * slider and the fullscreen button past the right edge of a player that is
- * `overflow-hidden` -- so they were not scrolled off, they were gone, and
- * fullscreen is the one control on a phone worth having.
+ * The player is `overflow-hidden`, so a control that does not fit the bar at
+ * 390px is not scrolled off, it is unreachable.
  */
 test('every player control is reachable on a phone', async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
@@ -478,17 +406,15 @@ test('every player control is reachable on a phone', async ({ page }) => {
 		await expect(page.getByTestId(control)).toBeInViewport();
 	}
 
-	// Fitting by squeezing the seek to a sliver would pass the checks above and
-	// still leave the film unscrubbable. On its own row it gets the full width.
+	// Fitting by squeezing the seek to a sliver would pass the checks above. On a
+	// phone it gets its own row.
 	expect(await controlWidth(page, 'seek')).toBeGreaterThan(250);
 
-	// The volume slider is what stands down to make that room: a phone has
-	// hardware keys, and iOS ignores `video.volume` outright. Mute does not,
-	// because the hardware keys have no equivalent.
+	// The volume slider is dropped on a phone: there are hardware keys, and iOS
+	// ignores `video.volume`. Mute stays because the keys have no equivalent.
 	await expect(page.getByTestId('volume')).toBeHidden();
 	await expect(page.getByTestId('mute')).toBeVisible();
 
-	// The wide layout is the one that already worked, and it keeps everything.
 	await page.setViewportSize({ width: 1280, height: 800 });
 	expect(await barOverflow(page)).toBe(0);
 	await expect(page.getByTestId('volume')).toBeVisible();
@@ -496,23 +422,14 @@ test('every player control is reachable on a phone', async ({ page }) => {
 });
 
 /**
- * Regression: the room's chrome below the player was sliced in half by the fold
- * on an ordinary laptop.
+ * A 16:9 film across the full 1024px of the room block is 576px tall, which in
+ * a 720px window pushes everything below the player under the fold. The film's
+ * height is capped so the room fits without scrolling.
  *
- * A 1080p film across the full 1024px of the room block is 576px tall, which
- * with the control bar, the header and the page's own padding put the player's
- * bottom edge at y=700 of a 720px window. Everything that lives beneath it began
- * at y=712: for a host, who is watching plus the invite link plus the only way
- * off a wrong film; for a guest, the roster naming the people they came to watch
- * with. All of it is built to be read while the film plays, and none of it was.
- *
- * `ratio: 1` is load-bearing. `toBeInViewport()` defaults to any intersection at
- * all, so it passed on the unfixed build off the 8px sliver of a 30px button -
- * the same too-weak-matcher trap as `toBeVisible` and fullscreen occlusion.
- *
- * 1280x720 is set explicitly rather than inherited: the defect is a relationship
- * between the film's height and the window's, so a config default that drifted
- * would silently stop testing it.
+ * `ratio: 1` matters: `toBeInViewport()` defaults to any intersection at all,
+ * so a button with an 8px sliver showing would pass. The viewport is set
+ * explicitly because the result depends on the film's height against the
+ * window's.
  */
 test('the room fits a laptop window with the film playing', async ({ page, context }) => {
 	await page.setViewportSize({ width: 1280, height: 720 });
@@ -528,7 +445,6 @@ test('the room fits a laptop window with the film playing', async ({ page, conte
 	const scrolls = (p: Page) =>
 		p.evaluate(() => document.documentElement.scrollHeight > window.innerHeight);
 
-	// Whole, not partly. Each of these is the host's only copy of its fact.
 	for (const control of ['guests', 'change-video', 'copy-link', 'play', 'seek', 'fullscreen']) {
 		await expect(
 			page.getByTestId(control),
@@ -537,14 +453,12 @@ test('the room fits a laptop window with the film playing', async ({ page, conte
 	}
 	expect(await scrolls(page), 'nothing in a playing room should need scrolling to').toBe(false);
 
-	// Fitting by shrinking the film to a strip would satisfy everything above and
-	// ruin the one thing the page is for. It gives up the ~46px the bar needs and
-	// no more: 530 of the 576 it would take unconstrained.
+	// Fitting by shrinking the film to a strip would satisfy everything above. It
+	// gives up only the ~46px the bar needs: 530 of the 576 it would take uncapped.
 	expect(await height(page, 'video')).toBeGreaterThan(480);
 
-	// The guest's half of the same fold. Their line is shorter than the host's
-	// bar, so the film keeps more of its height here - which is the point of
-	// sizing against the bar rather than against a number.
+	// The guest's line is shorter than the host's bar, so the film keeps more of
+	// its height there.
 	const { page: guest } = await openGuest(context, { code, secret });
 	await guest.setViewportSize({ width: 1280, height: 720 });
 	await until(
@@ -560,7 +474,7 @@ test('the room fits a laptop window with the film playing', async ({ page, conte
 	expect(await scrolls(guest)).toBe(false);
 	expect(await height(guest, 'video')).toBeGreaterThan(480);
 
-	// A window with room to spare is not capped: the cap is a ceiling, not a size.
+	// The cap is a ceiling, not a size: a taller window renders the film uncapped.
 	await page.setViewportSize({ width: 1280, height: 1000 });
 	await expect
 		.poll(() => height(page, 'video'), { message: 'a tall window to render the film unshrunk' })
@@ -568,21 +482,13 @@ test('the room fits a laptop window with the film playing', async ({ page, conte
 });
 
 /**
- * The barrier's banner is the only account anybody gets of a film that froze on
- * its own, and it was withheld from the one reader who most needed it.
+ * The fullscreen element is the player, and nothing outside it is painted while
+ * fullscreen is up, so the barrier notice has to live inside the player.
+ * Containment is asserted because `toBeVisible` cannot tell: an element outside
+ * the fullscreen element still has a layout box.
  *
- * Fullscreen is how a film gets watched, and the fullscreen element is the
- * player. Everything outside that element is on a lower layer and is not
- * painted at all while it is up - and the banner was a sibling of the player,
- * so a guest who went fullscreen and then stalled got a black picture, a
- * stopped clock, and nothing whatsoever saying why or that it fixes itself.
- *
- * Containment in the fullscreen element is the assertion, because `toBeVisible`
- * cannot see this: it passed on the unfixed build, since the element still has
- * a layout box - it is simply never rendered.
- *
- * Same deterministic setup as the opening-buffer test above: throttle before
- * the file, so the barrier holds long enough to assert against.
+ * Same setup as the opening-buffer test: throttle before the file, so the
+ * barrier holds long enough to assert against.
  */
 test('the barrier notice reaches a guest watching fullscreen', async ({ page, context }) => {
 	const { code, secret } = await openRoom(page);
@@ -607,16 +513,13 @@ test('the barrier notice reaches a guest watching fullscreen', async ({ page, co
 	});
 	expect(fs.entered, 'the fullscreen button must actually enter fullscreen').toBe(true);
 	expect(fs.painted, 'a stalled guest in fullscreen must be told why the film stopped').toBe(true);
-	// The banner surviving fullscreen is worth nothing if it arrives wordless.
 	await expect(notice).toContainText('Still loading the film for you');
 	await expect(guest.getByTestId('waiting-you')).toBeVisible();
 	await guest.evaluate(() => document.exitFullscreen());
 
-	// The overlay spans the whole player so that it can centre in it, which puts
-	// it over the control bar as well - so the bar has to stay clickable through
-	// it. Asserted against the notice specifically rather than against "the play
-	// button is on top", because `?debug=1` puts its own overlay on the page and
-	// that is the harness, not the room.
+	// The overlay spans the whole player, control bar included, so the bar has to
+	// stay clickable through it. Checked against the notice specifically, not
+	// "the play button is on top", because `?debug=1` adds an overlay of its own.
 	const hitByNotice = await guest.evaluate(() => {
 		const play = document.querySelector('[data-testid="play"]')!.getBoundingClientRect();
 		const hit = document.elementFromPoint(play.x + play.width / 2, play.y + play.height / 2);
@@ -625,10 +528,8 @@ test('the barrier notice reaches a guest watching fullscreen', async ({ page, co
 	});
 	expect(hitByNotice, 'the notice must not shield the controls under it').toBe(false);
 
-	// The other half of putting it on the film: the player is `overflow-hidden`,
-	// which turns an overlay that does not fit into one that does not exist
-	// (iteration 12's control bar), and a phone is where a stalled guest is most
-	// likely to be sitting.
+	// The player is `overflow-hidden`, so an overlay that does not fit at phone
+	// width is clipped away.
 	await guest.setViewportSize({ width: 390, height: 844 });
 	const clipped = await guest.evaluate(() => {
 		const p = document.querySelector('.player')!.getBoundingClientRect();
@@ -639,26 +540,10 @@ test('the barrier notice reaches a guest watching fullscreen', async ({ page, co
 });
 
 /**
- * Regression: fullscreen was not fullscreen.
- *
- * The control bar is a `bg-vanilla-200` row inside the player, and the player is
- * the fullscreen element - so asking for fullscreen got you a 52px opaque cream
- * slab burned across the foot of the picture, a mouse pointer parked on top of
- * it, and 668px of a 720px screen for the film. Permanently: nothing ever took
- * it away, for the whole length of the film, on every fullscreen viewing there
- * has ever been. Fullscreen is how a film gets watched, and this is the one
- * thing a viewer asks for by pressing that button.
- *
- * The film's height is asserted first and on purpose: it is the user-visible
- * half that needs no hook this test brought with it, and it is true the instant
- * fullscreen is entered rather than after an idle timeout. So a red run against
- * unfixed source prints the defect a viewer actually gets (668 of 720) instead
- * of a missing testid or a poll that timed out looking for one.
- *
- * The two negatives at the end are the point of the fix being fullscreen-only:
- * in the window the bar is the page's chrome and the film is deliberately sized
- * against it, and a paused film is the one place the controls have to stay -
- * there is nothing else on a fullscreen screen that says how to start it again.
+ * The control bar is a 52px row inside the player, and the player is the
+ * fullscreen element. In fullscreen the bar leaves the layout so the film gets
+ * the whole screen, and it hides along with the pointer while the film plays
+ * untouched. It stays up while paused, and always in the window.
  */
 test('the controls get out of the way of a film watched fullscreen', async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 720 });
@@ -676,9 +561,7 @@ test('the controls get out of the way of a film watched fullscreen', async ({ pa
 			const cs = getComputedStyle(el);
 			return { opacity: cs.opacity, clickable: cs.pointerEvents !== 'none' };
 		});
-	// The film's own box, not the picture inside it: `object-contain` letterboxes
-	// a 16:9 film in a 16:9 screen to exactly the same rect, and it is the box
-	// that the bar was taking its 52px out of.
+	// The <video> element's box, which is what the bar takes its height out of.
 	const filmHeight = () =>
 		page.evaluate(() =>
 			Math.round(document.querySelector('video')!.getBoundingClientRect().height)
@@ -692,19 +575,16 @@ test('the controls get out of the way of a film watched fullscreen', async ({ pa
 		})
 		.toBe(true);
 
-	// Polled, not sampled once. `document.fullscreenElement` is set before the
-	// `fullscreenchange` listener that tells the bar to get out of the flow has
-	// run, so the frame the poll above returns on still measures the film at
-	// 720-52 and reads as the defect being present. Sampling there passed alone
-	// and failed behind a test that had already warmed the browser up - which is
-	// a flake, not an assertion. The viewport is 720 by the line at the top.
+	// Polled: `document.fullscreenElement` is set before the `fullscreenchange`
+	// listener that takes the bar out of the flow has run, so the first frame
+	// can still measure the film at 720-52. 720 is the viewport height set above.
 	await expect
 		.poll(filmHeight, {
 			message: 'a film watched fullscreen must have the whole screen, not the screen minus the bar'
 		})
 		.toBe(720);
 
-	// Move, then leave it alone - which is what watching a film is.
+	// Move once, then leave the pointer alone.
 	await page.mouse.move(600, 300);
 	await expect
 		.poll(bar, { message: 'the controls to get out of the way of an untouched film' })
@@ -714,18 +594,14 @@ test('the controls get out of the way of a film watched fullscreen', async ({ pa
 		'the pointer is the other half of the intrusion and goes with the bar'
 	).toBe(true);
 
-	// Gone is only acceptable because it comes back for the asking.
 	await page.mouse.move(640, 400);
 	await expect
 		.poll(bar, { message: 'the controls to come back when the viewer moves' })
 		.toMatchObject({ opacity: '1', clickable: true });
 
-	// A paused film keeps them. Hiding the only thing that says how to resume,
-	// on a screen that has nothing else on it, would be a dead end.
-	//
-	// Off the bar before the wait: clicking play parks the pointer on it, and a
-	// hovered bar cannot hide whatever `playing` says - so the assertion would
-	// hold with the pause condition deleted and prove nothing.
+	// A paused film keeps its controls. The pointer is moved off the bar first: a
+	// hovered bar never hides, so the check would pass whatever `playing` says.
+	// The fixed wait runs past the idle timeout.
 	await page.getByTestId('play').click();
 	await page.mouse.move(600, 300);
 	await page.waitForTimeout(4000);
@@ -734,9 +610,7 @@ test('the controls get out of the way of a film watched fullscreen', async ({ pa
 		clickable: true
 	});
 
-	// Back out to the window, where the bar is the page's chrome and must never
-	// vanish: the window's cap sizes the film against it, and there is a whole
-	// page around it that is not going anywhere. Well past the idle timeout.
+	// In the window the bar never hides, even playing and well past the idle timeout.
 	await page.keyboard.press('f');
 	await expect
 		.poll(() => page.evaluate(() => !!document.fullscreenElement), {

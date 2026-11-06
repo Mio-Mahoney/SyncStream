@@ -11,14 +11,13 @@ import {
 } from './helpers';
 
 /**
- * The last second is fully buffered but cannot satisfy a five-second readiness
- * threshold. Watch every full-watch sample so a later resume cannot conceal a
- * pause nobody asked for. A seek can legitimately hold while its destination
- * loads, but must clear that hold even when fewer than five seconds remain.
+ * The last seconds of a film cannot satisfy the five-second readiness
+ * threshold, and the barrier must not hold the room for that. A seek may hold
+ * while its destination loads but must release even with under five seconds left.
  *
  * The host's natural-end pause can reach a guest just before its slightly
- * longer MSE duration. That separate sync issue is outside the barrier's scope:
- * require host ended and guest ended or paused within 250ms of its own duration.
+ * longer MSE duration, so a guest passes if it ended or paused within 250ms of
+ * its own duration.
  */
 for (const { file, start } of [
 	{ file: 'tiny-60s.mp4', start: 0 },
@@ -41,7 +40,7 @@ for (const { file, start } of [
 			if (start > 0) {
 				await page.getByTestId('seek').fill(String(start));
 				await page.getByTestId('seek').dispatchEvent('change');
-				/** Start together so host EOF does not pause a guest still loading the seek. */
+				// Start together so host EOF does not pause a guest still loading the seek.
 				await until(
 					() => snapshot(page),
 					(s) => s.peers[0]?.atEnd && s.waitingOn.length === 0,

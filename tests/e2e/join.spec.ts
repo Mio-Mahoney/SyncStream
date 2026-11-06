@@ -3,11 +3,8 @@ import { appPath } from './base';
 import { freshRoom } from './helpers';
 
 /**
- * The landing page is the only way into a room, and what a guest has been handed
- * is a link. The link carries the room's key (codes.ts) in its fragment, and a
- * code on its own has not opened a room since the key existed - so the box
- * takes a link, reads the room out of it, and says exactly what is wrong with
- * anything else.
+ * The landing page takes an invite link, not a code: the link's fragment
+ * carries the room's key (codes.ts), and a code alone cannot open a room.
  */
 
 test('pasting the invite link the host copied joins that room, key included', async ({
@@ -18,15 +15,12 @@ test('pasting the invite link the host copied joins that room, key included', as
 	await page.goto(appPath('/'));
 	const input = page.getByLabel('Invite link');
 
-	// Exactly what lands on the clipboard from the room's copy button.
+	// The form the room's copy button puts on the clipboard.
 	await input.fill(`${baseURL}${appPath(`/room/${room.code}?s=local#k=${room.secret}`)}`);
 	await expect(page.getByRole('button', { name: 'Join' })).toBeEnabled();
 	await page.getByRole('button', { name: 'Join' }).click();
 
-	// It used to keep the first six alphabet characters of the URL -- 'HTTPLC',
-	// a valid-looking code for a room that does not exist, which the guest then
-	// waited in forever with no error to explain it. Now the whole room goes
-	// through: code in the path, key in the fragment.
+	// The whole room goes through: code in the path, key in the fragment.
 	await expect(page).toHaveURL(new RegExp(`/room/${room.code}(\\?[^#]*)?#k=${room.secret}$`));
 });
 
@@ -41,8 +35,7 @@ test('a link with no room in it says so instead of inventing one', async ({ page
 });
 
 test('a link that lost its key is told apart from a link to nowhere', async ({ page }) => {
-	// A chat client trimmed the fragment. The difference matters: "not a link"
-	// means re-copy it, "missing its key" means ask the host for the whole thing.
+	// As when a chat client trims the fragment.
 	await page.goto(appPath('/'));
 	const input = page.getByLabel('Invite link');
 

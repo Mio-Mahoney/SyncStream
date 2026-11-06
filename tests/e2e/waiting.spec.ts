@@ -12,19 +12,11 @@ import {
 } from './helpers';
 import { appPath } from './base';
 
-/**
- * The guest's screen before there is a video on it.
- *
- * A guest has no picker and no controls, so until the host sends a stream this
- * screen IS the app for them. All three waits below used to render as one line
- * of grey text, and two of them were dead ends.
- */
+/** The waiting-room screens: what a guest or host sees when there is no video on screen. */
 
 test('a guest whose room has no host is told so, and given a way out', async ({ page }) => {
-	// Nobody is hosting this. Rendezvous exhausts its strategy budget before
-	// saying so. Pinned to the localhost relay: the claim is about the failure
-	// screen, and a room with no host fails identically on any strategy -- the
-	// public ladder's own walk is rendezvous.spec.ts's job.
+	// Nobody is hosting this room. Rendezvous exhausts its strategy budget before
+	// saying so, hence the long timeout below.
 	await page.goto(guestPath(freshRoom()));
 
 	const waiting = page.getByTestId('waiting-room');
@@ -33,27 +25,20 @@ test('a guest whose room has no host is told so, and given a way out', async ({ 
 	await expect(waiting).toHaveAttribute('data-phase', 'failed', { timeout: 60_000 });
 	await expect(page.getByTestId('waiting-title')).toContainText('No one is hosting');
 
-	// The whole of the old failure state was the raw relay diagnostic, with no
-	// control on the page: editing the URL was the only way on.
 	await expect(page.getByTestId('retry')).toBeVisible();
 	await page.getByTestId('go-home').click();
 	await expect(page).toHaveURL(/\/$/);
 });
 
 test('a link with a broken code says so, rather than searching for it', async ({ page }) => {
-	// A link cut short by a chat client. The whole of this state used to be the
-	// banner 'That is not a valid room code.' under a header announcing 'Room
-	// badcode-nonsense' in the same type as a real code, with nothing to click.
 	await page.goto(appPath('/room/badcode-nonsense'));
 
 	const waiting = page.getByTestId('waiting-room');
 	await expect(waiting).toHaveAttribute('data-phase', 'invalid');
 	await expect(page.getByTestId('waiting-title')).toHaveText("That link isn't a room");
 
-	// Not dressed up as a room it is not.
 	await expect(page.getByTestId('room-code')).toHaveCount(0);
-	// Nothing was attempted, so there is nothing to retry: the same broken code
-	// cannot start working.
+	// Nothing was attempted, so there is nothing to retry.
 	await expect(page.getByTestId('retry')).toHaveCount(0);
 
 	await page.getByTestId('go-home').click();
@@ -63,9 +48,7 @@ test('a link with a broken code says so, rather than searching for it', async ({
 test('a link that lost its key says so, rather than searching for a room it cannot enter', async ({
 	page
 }) => {
-	// A chat client that trimmed the fragment. The code is right, and a search
-	// would have ended in "No one is hosting" - sending the guest to re-check a
-	// code that was never the problem - so nothing is attempted.
+	// A valid code with the `#k=` fragment missing. No search is attempted.
 	await page.goto(appPath('/room/K7M4PQ?s=local'));
 
 	const waiting = page.getByTestId('waiting-room');
@@ -81,8 +64,8 @@ test('a link that lost its key says so, rather than searching for a room it cann
 test('a host without a key in their address is given one, and the invite link carries it', async ({
 	page
 }) => {
-	// It is their room to key: an old bookmark or a hand-typed address still
-	// opens a room, and the address bar is corrected so a reload keeps the key.
+	// A host address without a key still opens a room, and the address bar is
+	// corrected so a reload keeps the key.
 	await page.goto(appPath('/room/K7M4PQ?create=1&s=local'));
 	await expect(page.getByTestId('file-input')).toBeAttached({ timeout: 45_000 });
 	expect(new URL(page.url()).hash, 'the address bar now carries the key').toMatch(
@@ -92,8 +75,7 @@ test('a host without a key in their address is given one, and the invite link ca
 });
 
 test('a broken code is a dead end for a would-be host too', async ({ page }) => {
-	// `?create=1` is the host's own URL. A code that cannot name a room leaves
-	// nothing to host either, so this must not fall through to the picker.
+	// `?create=1` is the host's URL. An invalid code must not fall through to the picker.
 	await page.goto(appPath('/room/badcode-nonsense?create=1'));
 
 	await expect(page.getByTestId('waiting-room')).toHaveAttribute('data-phase', 'invalid');
@@ -107,19 +89,15 @@ test('the relay diagnostic survives, behind a disclosure', async ({ page }) => {
 		timeout: 60_000
 	});
 
-	// Worth keeping for a bug report; worth hiding from someone who wants to
-	// watch a film. It must be the per-strategy detail, not a restatement.
+	// It must be the per-strategy detail, not a restatement of the title.
 	await expect(page.getByText('Connection details')).toBeVisible();
 	await page.getByText('Connection details').click();
 	await expect(page.getByTestId('waiting-room')).toContainText(/no host answered within \d+ms/);
 });
 
 test('a host whose room will not open is told so, and given a way out', async ({ page }) => {
-	// Every relay dead. The host's rendezvous walks its whole ladder and throws
-	// the same RendezvousError a guest's failed join does -- which the page used
-	// to route, for a host only, straight into the raw error banner. Pinned to
-	// the localhost relay so this never dials the public ones only to have the
-	// route kill the connection anyway.
+	// Every relay is dead: all WebSockets are closed on open. Pinned to the
+	// localhost relay so the public ones are never dialled.
 	await page.routeWebSocket(/.*/, (ws) => ws.close());
 	await page.goto(appPath('/?debug=1&s=local'));
 	await page.getByText('Create room').click();
@@ -128,17 +106,13 @@ test('a host whose room will not open is told so, and given a way out', async ({
 	await expect(waiting).toHaveAttribute('data-phase', 'unopened', { timeout: 60_000 });
 	await expect(page.getByTestId('waiting-title')).toHaveText("Couldn't open the room");
 
-	// The whole of this state was the relay log in a red banner, with no control
-	// on the page: the only way on was editing the URL.
 	await expect(page.getByTestId('error')).toHaveCount(0);
 	await expect(page.getByTestId('retry')).toBeVisible();
 
-	// The code was drawn by us and announced nowhere, so the header rendering it
-	// at 2xl mono invited the host to send their friends a room that is not there.
+	// The code was never announced, so it must not be shown as a room to share.
 	await expect(page.getByTestId('room-code')).toHaveCount(0);
 	await expect(page).toHaveTitle(/Couldn't open the room/);
 
-	// Kept for a bug report, out of the way of someone who wants to watch a film.
 	await page.getByText('Connection details').click();
 	await expect(waiting).toContainText(/did not connect within \d+ms/);
 
@@ -149,11 +123,9 @@ test('a host whose room will not open is told so, and given a way out', async ({
 test('a host waiting for their room to open is told so, and shown no code yet', async ({
 	page
 }) => {
-	// The invariant, watched rather than sampled: a code on screen is an
-	// invitation to pass on, and until the announce lands there is nothing behind
-	// it to join. Polled from before the page's own scripts run, so this covers
-	// every frame of the wait rather than whichever ones a check happens to land
-	// on -- the old bug showed the code from the very first render.
+	// No code may be on screen until the announce lands. Polled in the page from
+	// before its own scripts run, so the whole wait is covered, not just the
+	// moments a check from the test would sample.
 	await page.addInitScript(() => {
 		const w = window as unknown as { __codeBeforeRoom: string[]; __opening: string[] };
 		w.__codeBeforeRoom = [];
@@ -162,11 +134,8 @@ test('a host waiting for their room to open is told so, and shown no code yet', 
 			const code = document.querySelector('[data-testid=room-code]')?.textContent?.trim();
 			const open = document.querySelector('[data-testid=file-input]');
 			if (code && !open) w.__codeBeforeRoom.push(code);
-			// The opening screen is recorded from in here for the same reason the
-			// code is: it ends when the relay answers, so a check from the test side
-			// is racing it, and on a quick relay it could only ever prove the room
-			// opened slowly enough to be caught at it. What it said while it was up
-			// is the actual claim, and this is the only place that can still see it.
+			// The opening screen ends when the relay answers, so a check from the
+			// test side would race it. Record what it showed while it was up.
 			const waiting = document.querySelector('[data-testid=waiting-room]');
 			if (waiting?.getAttribute('data-phase') !== 'opening') return;
 			w.__opening.push(
@@ -177,14 +146,12 @@ test('a host waiting for their room to open is told so, and shown no code yet', 
 	await page.goto(appPath('/?s=local'));
 	await page.getByText('Create room').click();
 
-	// Then the room is real, and so is the code.
 	await expect(page.getByTestId('file-input')).toBeAttached({ timeout: 45_000 });
 	await expect(page.getByTestId('room-code')).toBeVisible();
 	await expect(page.getByTestId('waiting-room')).toHaveCount(0);
 
-	// A relay round trip plus the occupancy probe: seconds, not a frame. The
-	// whole of it used to be 'Opening the room...' in grey, with no spinner --
-	// the one thing telling 'working on it' apart from 'hung'.
+	// Opening takes a relay round trip plus the occupancy probe, so the screen
+	// is up for seconds and must show a spinner throughout.
 	const opening = (
 		await page.evaluate(() => (window as unknown as { __opening: string[] }).__opening)
 	).map((f) => JSON.parse(f) as { spinner: boolean; title: string });
@@ -198,10 +165,9 @@ test('a host waiting for their room to open is told so, and shown no code yet', 
 		'and the tab says so too'
 	).toBe(true);
 
-	// We draw the code ourselves and only learn whether it is free by announcing
-	// it and seeing whether a rival host answers, so before that it is a guess --
-	// and on a collision it is a stranger's live room, swapped out silently once
-	// the probe clears.
+	// The host draws its own code and only learns whether it is free by announcing
+	// it and seeing whether another host answers. Until then the code may belong
+	// to someone else's live room and can still be swapped.
 	expect(
 		await page.evaluate(() => (window as { __codeBeforeRoom?: string[] }).__codeBeforeRoom)
 	).toEqual([]);
@@ -211,14 +177,11 @@ test('a guest who arrives before the host picks a file knows it is connected', a
 	page,
 	context
 }) => {
-	// Stops at the picker: the room is announced and the host is reachable, but
-	// there is no video yet.
+	// openRoom stops at the picker: the room is announced and the host is
+	// reachable, but there is no video yet.
 	const { code, secret } = await openRoom(page);
 	const { page: guest } = await openGuest(context, { code, secret });
 
-	// Regression: this said 'Looking for the host...' -- while sitting connected
-	// to it -- for as long as the host took to choose, telling a guest who had
-	// done everything right that their code was probably wrong.
 	const waiting = guest.getByTestId('waiting-room');
 	await expect(waiting).toHaveAttribute('data-phase', 'found', { timeout: 45_000 });
 	await expect(waiting).toContainText('Connected to Host');
@@ -247,27 +210,22 @@ test('a guest whose host leaves has the film stopped, not just hidden', async ({
 		{ what: 'the guest to advance' }
 	);
 
-	// The host walks out mid-film, with the guest's ~12s lookahead buffer full.
+	// The host leaves mid-film, with the guest's ~12s lookahead buffer full.
 	await page.close();
 
 	const waiting = guest.getByTestId('waiting-room');
 	await expect(waiting).toHaveAttribute('data-phase', 'ended', { timeout: 30_000 });
 	await expect(guest.getByTestId('waiting-title')).toHaveText('The watch party is over');
 
-	// Regression: `ready` only ever took the player off screen, and display:none
-	// does not stop a <video>. Worse, GuestSync re-asserts the host's last state
-	// every tick, so with no host left to update it the loop re-asserted `playing`
-	// forever -- the film played on, audible and invisible, behind a page that
-	// said the party was over and that there was nothing left to play.
+	// Hiding the player is not enough: display:none does not stop a <video>.
 	const stopped = await guest.evaluate(() => {
 		const v = document.querySelector('video') as HTMLVideoElement;
 		return { paused: v.paused, at: v.currentTime };
 	});
 	expect(stopped.paused, 'the film stops when the room does').toBe(true);
 
-	// Pinned separately from `paused` because the sync loop is what undid the
-	// pause before: a single check would pass against a film that restarts a
-	// tick later. This is the assertion the fix is actually about.
+	// Deliberate wait: GuestSync re-asserts the host's last state every tick, so a
+	// single check would pass against a film that restarts a tick later.
 	await new Promise((r) => setTimeout(r, 3000));
 	const later = await guest.evaluate(() => {
 		const v = document.querySelector('video') as HTMLVideoElement;
@@ -296,7 +254,6 @@ test('a guest watching fullscreen is let out of it when the room ends', async ({
 		{ what: 'the guest to advance' }
 	);
 
-	// The way a film is actually watched.
 	await guest.getByTestId('fullscreen').click();
 	await expect
 		.poll(() => guest.evaluate(() => !!document.fullscreenElement), {
@@ -304,25 +261,20 @@ test('a guest watching fullscreen is let out of it when the room ends', async ({
 		})
 		.toBe(true);
 
-	// The host walks out.
 	await page.close();
 
 	const waiting = guest.getByTestId('waiting-room');
 	await expect(waiting).toHaveAttribute('data-phase', 'ended', { timeout: 60_000 });
 
-	// Regression: the room ending only ever hid the player, and display:none does
-	// not exit fullscreen -- the browser stayed in fullscreen mode with the
-	// fullscreen element rendering nothing, so the guest was left in a chromeless
-	// window with no control on screen accounting for why it would not come back.
+	// Hiding the player is not enough: display:none does not exit fullscreen, and
+	// the browser would stay there with the fullscreen element rendering nothing.
 	await expect
 		.poll(() => guest.evaluate(() => document.fullscreenElement?.tagName ?? null), {
 			message: 'the room ending to let the guest out of fullscreen'
 		})
 		.toBe(null);
 
-	// The way out has to be on screen, not merely in the DOM: the whole point of
-	// leaving fullscreen is that the page underneath is where the only remaining
-	// control lives.
+	// The way out must be visible, not just in the DOM.
 	await expect(guest.getByTestId('waiting-title')).toBeVisible();
 	await expect(guest.getByRole('link', { name: 'Back to start' })).toBeVisible();
 });
@@ -330,15 +282,12 @@ test('a guest watching fullscreen is let out of it when the room ends', async ({
 test('a guest waiting for the host is told who else is waiting', async ({ page, context }) => {
 	const { code, secret } = await openRoom(page);
 
-	// Deliberately named, and deliberately not left as "Guest 284": the claim is
-	// that a guest reads the OTHER guest, and two machine-generated names that
-	// differ only in three digits make a passing assertion hard to trust.
+	// Named, because two fallback names differing only in their digits would
+	// make it hard to tell which guest a screen is naming.
 	const alice = await openGuest(context, { code, secret });
 	await nameYourself(alice.page, 'guest-name', 'Alice');
 
-	// Alone with the host so far. Silence rather than "no one else is here": that
-	// is news a host needs (their link may not have worked) and nothing a guest
-	// who arrived first can act on.
+	// Alone with the host so far: the line is absent, not "no one else is here".
 	await expect(
 		alice.page.getByTestId('waiting-others'),
 		'a guest waiting alone is not told the room is empty'
@@ -347,10 +296,7 @@ test('a guest waiting for the host is told who else is waiting', async ({ page, 
 	const bob = await openGuest(context, { code, secret });
 	await nameYourself(bob.page, 'guest-name', 'Bob');
 
-	// Regression, and the whole claim: the host has read this same roster by name
-	// since the invite panel, while a guest sitting beside those very people had a
-	// screen naming only the host. Asserted against the whole card so an unfixed
-	// build fails printing what a guest actually read.
+	// Asserted against the whole card so a failure prints everything the guest read.
 	const waitingRoom = (p: typeof alice.page) => p.getByTestId('waiting-room');
 	await expect(
 		waitingRoom(alice.page),
@@ -358,16 +304,12 @@ test('a guest waiting for the host is told who else is waiting', async ({ page, 
 	).toContainText('Bob is waiting too.', { timeout: 45_000 });
 	await expect(waitingRoom(bob.page)).toContainText('Alice is waiting too.', { timeout: 45_000 });
 
-	// The two ways the line could go wrong, and both are silent. A guest is never
-	// told which name is its own, so its own name here reads as one more stranger;
-	// and the host is named on the line above, so naming them again reads as two
-	// people in a two-person room.
+	// The line must not include the guest's own name, or the host, who is named
+	// on the line above.
 	await expect(alice.page.getByTestId('waiting-others')).not.toContainText('Alice');
 	await expect(bob.page.getByTestId('waiting-others')).not.toContainText('Bob');
 	for (const g of [alice, bob]) {
 		await expect(g.page.getByTestId('waiting-others')).not.toContainText('Host');
-		// Still the wait it always was -- the roster is a fact added to this screen,
-		// not a replacement for the one thing that proves the code was right.
 		await expect(g.page.getByTestId('waiting-room')).toContainText('Connected to Host.');
 	}
 

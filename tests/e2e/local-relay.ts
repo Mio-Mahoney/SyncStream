@@ -1,37 +1,20 @@
 /**
- * The localhost signaling relay the e2e suite runs against.
+ * The localhost signaling relay the e2e suite runs against: a topic pub/sub
+ * with JSON `sub`/`unsub`/`pub` frames in and `msg` frames out. Started by
+ * playwright.config.ts; `?s=local` points a page at it (see
+ * src/lib/rendezvous/local.ts). Everything above it is trystero's production
+ * signaling, unchanged.
  *
- * Started by playwright.config.ts as a second webServer; the app build bakes
- * its URL in as VITE_LOCAL_RELAY, and `?s=local` is what points a page at it
- * (see src/lib/rendezvous/local.ts for the whole argument). It is a plain
- * topic pub/sub: `sub`/`unsub`/`pub` frames in, `msg` frames out, JSON all the
- * way. Everything above this -- offers, answers, announce cadence -- is
- * trystero's production signaling, unchanged.
+ * Two behaviours match the production relays:
+ * - Live delivery only, no replay. A late subscriber catches up off the
+ *   re-announce cadence. A client's subscribes are processed before anything
+ *   it later publishes (one FIFO socket), so its subscriptions are registered
+ *   before any peer can react to its announce.
+ * - The publisher receives its own messages if subscribed (server.publish, not
+ *   ws.publish); trystero filters them by peerId.
  *
- * Runs under `bun` on Bun.serve's built-in websocket topics, deliberately
- * dependency-free: static.spec.ts asserts the `ws` package stays out of the
- * manifest, because a websocket server dependency is the shape of the old
- * pre-PLAN design. This file is test scaffolding on the runtime the repo
- * already uses, not a server dependency creeping back in.
- *
- * Live delivery only, NO replay of history -- because that is what the
- * production strategies give trystero: the nostr strategy subscribes with
- * `since: now()`, so a late subscriber sees nothing that happened before it
- * arrived and catches up off the 5.3s re-announce cadence instead. An earlier
- * version of this relay replayed a 30s window "to be safe", and the backlog
- * of stale announces it burst at late joiners was pure deviation from what
- * production delivers. The race replay might have covered is closed by
- * ordering instead: a client's subscribes are processed before anything it
- * later publishes (one FIFO socket to one relay), so by the time any peer can
- * react to an announce, the announcer's own subscriptions are registered.
- * Supabase Broadcast could not make that promise, which is why it died (see
- * STRATEGY_ORDER in src/lib/rendezvous/transport.ts); a single local relay
- * can.
- *
- * Delivery includes the publisher when it subscribes to the topic
- * (server.publish, not ws.publish), exactly like a public relay: trystero
- * filters self-messages by peerId, and a relay that pre-filtered them would
- * be exercising a politer protocol than the one production runs on.
+ * Uses Bun.serve's built-in websocket topics: static.spec.ts asserts the `ws`
+ * package stays out of the manifest.
  */
 
 import { LOCAL_RELAY_PORT } from './base';

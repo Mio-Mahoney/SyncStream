@@ -12,21 +12,18 @@ import {
 } from './helpers';
 
 /**
- * PLAN.md Phase 2's acceptance criterion, at its stated scale.
+ * The performance measurement, against a multi-GB file:
  *
- * "With large-2gb.mp4, time-to-first-frame under 5s, seek to an arbitrary
- * timestamp resolves under 2s, peak RSS under 500MB on both sides, and playback
- * runs to completion on a LAN with zero stalls."
- *
- * This is the criterion the old build failed: it called readAsArrayBuffer on the
- * whole movie, so first frame cost a full transfer and both sides held the file
- * in JS heap. The numbers here are what section 11 records.
+ * - time to first frame under 5s, as a painted frame on the guest
+ * - a seek deep into the file under 2s, timed until the frame has landed
+ * - peak process memory (renderer RSS, heavier side) under 500MB
+ * - zero stalls in the playback after the seek
  *
  * Generate the fixture with: bash tests/fixtures/gen.sh --large
  */
 const large = fixture('large-2gb.mp4');
 
-/** One line per run, appended to a file the measurement script collects. */
+/** Appends one line per run to $SCALE_LOG, which the measurement script collects. */
 function testInfoLog(line: string): void {
 	const out = process.env.SCALE_LOG;
 	if (!out) return;
@@ -34,11 +31,9 @@ function testInfoLog(line: string): void {
 }
 
 /**
- * The JS heap, kept beside the process figure because it is what the old
- * build blew up (gigabytes of file in heap), and because the two disagreeing
- * is itself information: media bytes live in ArrayBuffer backing stores and
- * workers, which the heap number does not count (REVIEW T-03). The
- * acceptance assertion is on the process.
+ * JS heap in MB, or -1 where performance.memory is missing. It does not count
+ * media bytes, which live in ArrayBuffer backing stores and workers, so the
+ * memory bar is asserted on process RSS and this is logged beside it.
  */
 const heapMb = (page: Page) =>
 	page.evaluate(() => {
@@ -58,8 +53,8 @@ test.describe(() => {
 		browser
 	}) => {
 		const sizeGb = statSync(large).size / 1024 ** 3;
-		// Separate contexts, as PLAN.md 11 states the measurement: Chromium gives
-		// each its own renderer, so the memory of each side is read on its own.
+		// Separate contexts: Chromium gives each its own renderer, so each side's
+		// memory is read on its own.
 		const guestContext = await browser.newContext();
 		const rss = peakRss(browser);
 		const { code, secret } = await openHost(page, 'large-2gb.mp4');
@@ -73,8 +68,8 @@ test.describe(() => {
 				timeout: 120_000
 			}
 		);
-		// Asserted below, after the measurements are logged: a run that misses
-		// the bar is still a measurement, and the distribution is the point.
+		// ttff is asserted at the end, after the measurements are logged, so a run
+		// that misses the bar still records its numbers.
 
 		await page.getByTestId('play').click();
 		await until(
@@ -83,13 +78,12 @@ test.describe(() => {
 			{ what: 'playback to advance' }
 		);
 
-		// Seek far into a file that was never uploaded anywhere. Landed, not
-		// assigned: the frame is on screen when the clock stops.
+		// Landed, not assigned: the clock stops when the frame is on screen.
 		const target = 900;
 		const seekMs = await landedSeek(guest, target);
 
-		// Play through the seek for a while, so the memory peak includes a
-		// working buffer on both sides rather than the first few segments.
+		// Play on past the seek so the memory peak includes a working buffer on
+		// both sides, not just the first few segments.
 		await until(
 			() => videoTime(guest),
 			(t) => t > target + 20,
@@ -137,7 +131,6 @@ test.describe(() => {
 			`ttff=${first.ttff!.toFixed(0)} seek=${seekMs} rss=${peakRendererMb.toFixed(0)} hostHeap=${hostHeap.toFixed(0)} guestHeap=${guestHeap.toFixed(0)} stalls=${stalls} probe=${hostTimings.probeMs ?? 0} origin=${hostTimings.originMs ?? 0} queue=${guestTimings.readyToLoadMs ?? 0} create=${guestTimings.createPlayerMs ?? 0} load=${guestTimings.loadMs ?? 0} toData=${guestTimings.loadToDataMs ?? 0} toFrame=${guestTimings.loadToFrameMs ?? 0} renderers=${renderers.map((m) => m.toFixed(0)).join('/')} guest="${first.fetchTrace.join(' | ')}" host="${(await snapshot(page)).fetchTrace.join(' | ')}"`
 		);
 
-		// PLAN.md Phase 2's criterion, each clause measured as it is stated.
 		expect(first.ttff, 'time to first frame').toBeLessThan(5000);
 		expect(seekMs, 'a landed seek deep into the file').toBeLessThan(2000);
 		expect(peakRendererMb, 'peak process memory on the heavier side').toBeLessThan(500);

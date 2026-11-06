@@ -2,18 +2,10 @@ import { expect, test } from '@playwright/test';
 import { fixture, openGuest, openHost, snapshot, until, videoTime } from './helpers';
 
 /**
- * A host who reloads the page comes back as a new page on the same code, and
- * every guest who stayed is still in the room to meet it.
- *
- * Two things stood between them. The guest's screen had already said "the
- * watch party is over" and nothing could take that back, so the room the host
- * reopened was one its guests could not see. And underneath, the sync engine
- * was still holding the old page's last state: `seq` starts again at 1 on a
- * new page, so every state the new host sent lost to the last one the old host
- * did, for as many seconds as the old host had been running.
- *
- * The old host plays for a while first for that reason - the longer it ran,
- * the longer its guests would go on ignoring its successor.
+ * A host who reloads comes back as a new page on the same code. Guests who
+ * stayed must see the room again and follow the new page's state, whose `seq`
+ * starts again at 1. The old host plays for a while first so its last `seq` is
+ * well ahead of the new page's.
  */
 test('a host who reloads gets their guests back, following the new page at once', async ({
 	page,
@@ -38,7 +30,6 @@ test('a host who reloads gets their guests back, following the new page at once'
 	await expect(page.getByTestId('file-input')).toBeAttached({ timeout: 45_000 });
 	expect((await page.getByTestId('room-code').textContent())!.trim(), 'the same room').toBe(code);
 
-	// Not "the watch party is over": the host is back, and says so.
 	await expect(guest.getByTestId('waiting-room')).toHaveAttribute('data-phase', 'found', {
 		timeout: 30_000
 	});
@@ -58,7 +49,7 @@ test('a host who reloads gets their guests back, following the new page at once'
 		{ what: 'the new host to be playing' }
 	);
 
-	// Well inside the ~12s the old page's seq would have outranked the new one.
+	// 5s is well inside the ~12s for which the old page's seq would outrank the new one's.
 	const following = await until(
 		() => snapshot(guest),
 		(s) => s.playing && s.mediaTime > 0.5,

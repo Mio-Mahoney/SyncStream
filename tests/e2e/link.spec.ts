@@ -3,16 +3,10 @@ import { openGuest, openRoom, snapshot, until } from './helpers';
 import { playing, putOnLink, startLinkServer, type LinkServer } from './link-server';
 
 /**
- * A film put on by link instead of off the host's disk (media/remote.ts).
- *
- * The host relays: its browser reads the link in byte ranges and the room is
- * served from there, so everything a guest does is what it does for a local
- * file. What is new, and what these cover, is the far side of the host - a
- * server that may not share with other sites, may not send part of a file, may
- * not be there, and may stop being there half-way through a film. The suite's
- * one sentence applies to each: when they can't watch, they are told why.
- *
- * link-server.ts is that far side.
+ * A film put on by link (media/remote.ts). The host's browser reads the link in
+ * byte ranges and relays it, so guests behave as for a local file. These cover
+ * the server behind the link (link-server.ts): one that will not share with
+ * other sites, cannot send part of a file, is not there, or dies mid-film.
  */
 
 let links: LinkServer;
@@ -30,7 +24,7 @@ test('a film put on by link plays for the room, read in ranges and never whole',
 	const { code, secret, errors } = await openRoom(page);
 	await putOnLink(page, links.url('open', 'tiny-60s.mp4'));
 
-	// The link's last path segment is the nearest thing it has to a filename.
+	// The film is named by the link's last path segment.
 	await expect(page.getByTestId('host-now-playing')).toContainText('tiny-60s.mp4', {
 		timeout: 30_000
 	});
@@ -45,12 +39,11 @@ test('a film put on by link plays for the room, read in ranges and never whole',
 
 	await page.getByTestId('play').click();
 	await playing(guest, 'the guest to be watching the linked film');
-	// The host has no copy on disk to play: it watches through its own origin.
+	// The host has no copy on disk: it watches through its own origin.
 	await playing(page, 'the host to be watching the linked film');
 
 	// One open-ended request to learn the size (abandoned once it has answered),
-	// and every byte after that asked for by range. No preflight either: a plain
-	// file host answers GET and nothing else.
+	// then every byte by range. Only GETs, so no preflight.
 	expect(links.hits.every((h) => h.method === 'GET')).toBe(true);
 	expect(links.hits.every((h) => h.range !== null)).toBe(true);
 	expect(links.hits.filter((h) => h.range === 'bytes=0-')).toHaveLength(1);
@@ -87,12 +80,11 @@ test("a server that won't share with other sites is refused for that, in the roo
 	await expect(notice).toHaveAttribute('data-fault', 'cors');
 	await expect(page.getByTestId('unplayable-remedy')).toContainText('Download');
 
-	// The picker survives, with the address still in it to be corrected.
+	// The picker stays, with the address still in it.
 	await expect(page.getByTestId('file-picker')).toBeVisible();
 	await expect(page.getByTestId('link-input')).toHaveValue(url);
 	await expect(page.getByTestId('link-input')).toBeEnabled();
 
-	// The guest was waiting on a film. They are told one was tried, and why not.
 	await expect(guest.getByTestId('reject-reason')).toHaveAttribute('data-fault', 'cors', {
 		timeout: 30_000
 	});
@@ -124,7 +116,7 @@ test('a dead link, a missing file and a web page are each called what they are',
 	await expect(notice).toHaveAttribute('data-fault', 'link', { timeout: 30_000 });
 	await expect(notice).toContainText('web page');
 
-	// A port nothing is listening on: the server this test started, stopped.
+	// A port nothing is listening on: this test's own server, stopped.
 	const gone = links.url('open', 'tiny-60s.mp4');
 	await links.close();
 	await putOnLink(page, gone);
@@ -142,11 +134,6 @@ test('a DASH manifest is refused as one without a request being made', async ({ 
 	expect((await snapshot(page)).tier, 'the probe must not have run').toBeNull();
 });
 
-/**
- * The failure a local file cannot have. A link that expires mid-film used to
- * have no account at all: the film would play out its buffer and stop, and the
- * barrier would name whichever guest ran dry first as the one being waited on.
- */
 test('a link that dies mid-film is explained to everyone, and the film resumes if it comes back', async ({
 	page,
 	context
@@ -165,8 +152,8 @@ test('a link that dies mid-film is explained to everyone, and the film resumes i
 	await playing(guest, 'the guest to be watching');
 
 	links.kill();
-	// Somewhere nothing has been read yet, so the next segment has to come off
-	// the link, and the link now refuses.
+	// Seek to where nothing has been read, so the next segment must come off the
+	// dead link.
 	await page.getByTestId('seek').fill('40');
 	await page.getByTestId('seek').dispatchEvent('change');
 
@@ -179,25 +166,22 @@ test('a link that dies mid-film is explained to everyone, and the film resumes i
 	await expect(page.getByTestId('source-fault')).toContainText('The link this video');
 	await expect(guest.getByTestId('source-fault')).toContainText("The host's link");
 
-	// The film is held, and the account on the picture is the link's. Not the
-	// barrier's, which would tell this guest their own connection fell behind,
-	// and not the player's, which would report a segment that did not arrive
-	// as a second fault beside the one that caused it.
+	// The hold is attributed to the link: no barrier banner blaming the guest's
+	// connection, and no player error for the segment that did not arrive.
 	await expect(guest.getByTestId('source-waiting')).toBeVisible({ timeout: 30_000 });
 	await expect(guest.getByTestId('source-waiting')).toContainText('Nothing is wrong on your side');
 	await expect(guest.getByTestId('waiting')).toHaveCount(0);
 	expect(await guest.getByTestId('error').allTextContents()).toEqual([]);
 	expect(await page.getByTestId('error').allTextContents()).toEqual([]);
 
-	// Someone who walks in now is told what everyone already in the room was.
+	// A late joiner is told the same.
 	const { page: late } = await openGuest(context, { code, secret });
 	await expect(late.getByTestId('source-fault')).toHaveAttribute('data-fault', 'http', {
 		timeout: 60_000
 	});
 	await late.close();
 
-	// The link comes back. Nobody does anything: the host notices on its own,
-	// the notes go, and the film picks up where the room left it.
+	// Nobody does anything: the host notices on its own that the link is back.
 	links.revive();
 	for (const p of [page, guest]) {
 		await expect(p.getByTestId('source-fault')).toHaveCount(0, { timeout: 60_000 });

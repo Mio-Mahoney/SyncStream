@@ -2,18 +2,9 @@ import { expect, test } from '@playwright/test';
 import { guestPath, nameYourself, openGuest, openHost, openRoom, snapshot, until } from './helpers';
 
 /**
- * Nobody in this watch party had a name.
- *
- * Every screen that reports on the room was already built to render names, and
- * the wire has carried one on `hello` since Phase 2 - but they were all a
- * machine's guess: "Guest 412", and the literal string "Host". A host who sent
- * the link to three friends read "Guest 412 and Guest 500 are here" and could
- * not tell which two came.
- *
- * The room is where you say who you are, not the way in: the invite link opens
- * the room straight away by design, so a guest is already in it and already on
- * the host's presence line before anything could have asked them. That is what
- * the `rename` message is for, and it is what these tests are mostly about.
+ * Names in the room. The invite link opens the room straight away, so a guest is
+ * on the host's presence line under a fallback name before anything can ask who
+ * they are. The real name arrives later as a `rename`.
  */
 
 test('a guest says who it is, and the room stops calling it a number', async ({
@@ -26,16 +17,8 @@ test('a guest says who it is, and the room stops calling it a number', async ({
 		openGuest(context, { code, secret })
 	]);
 
-	// Two guests racing a cold rendezvous is the slowest thing this file does, and
-	// it is setup rather than the claim - so it is waited for on its own, and the
-	// assertions below are about the sentence rather than the network. Folded
-	// together, a guest that never arrived and a roster that rendered wrong failed
-	// identically.
-	//
-	// Both said hello, not both connected: a link comes up before the guest on the
-	// far end of it says anything, and `hello` is what carries the name. The
-	// roster is built from the names, so a peer count is up to a round trip early
-	// for it - the gate has to be the same fact the assertion reads.
+	// Wait for both hellos, not just both links: `hello` carries the name and the
+	// roster is built from names, so a peer count alone is up to a round trip early.
 	await until(
 		() => snapshot(page),
 		(s) => s.peers.length === 2 && s.peers.every((p) => /^Guest \d+$/.test(p.name)),
@@ -45,33 +28,23 @@ test('a guest says who it is, and the room stops calling it a number', async ({
 		}
 	);
 
-	// Both are in and announced under the machine's fallback before either has
-	// been asked anything - which is exactly the situation `rename` exists for.
-	// A name read at join time could never fix this: by the time there is anyone
-	// to read it, the room has already met them.
 	await expect(page.getByTestId('guests')).toHaveText(/Guest \d+ and Guest \d+ are here\./);
 
 	await nameYourself(alice.page, 'guest-name', 'Alice');
 
-	// The host's line is the one this is for: it is what proves the link worked,
-	// and it answered with a number nobody could match to a friend. Either order:
-	// the list is in arrival order, and the two guests race to connect.
+	// Either order: the list is in arrival order and the two guests race to connect.
 	await expect(page.getByTestId('guests'), 'the host must read the name a guest chose').toHaveText(
 		/(Alice and Guest \d+|Guest \d+ and Alice) are here\./,
 		{ timeout: 45_000 }
 	);
 
-	// And the other guest's roster, which is the half a rename could silently
-	// miss: the host owns every name in the room, so a rename that updated only
-	// the host's own line would leave Bob watching with a stranger forever. The
-	// host is still unnamed here, so it is still "Host".
+	// The rename must also reach the other guest's roster. The host is still unnamed.
 	await expect(bob.page.getByTestId('company'), 'a rename must reach the other guests').toHaveText(
 		'Watching with Host and Alice.',
 		{ timeout: 45_000 }
 	);
 
-	// Alice is never told her own name is in the room, for the reason the roster
-	// excludes her: she is not somebody she is watching with.
+	// A guest's own roster leaves the guest out.
 	await expect(alice.page.getByTestId('company')).toHaveText(/Watching with Host and Guest \d+\./);
 
 	expect(alice.errors, 'guest page errors').toEqual([]);
@@ -82,9 +55,8 @@ test('the host says who it is, and guests both here and yet to come hear it', as
 	context
 }) => {
 	const { code, secret } = await openRoom(page);
-	// Already in the room, and reading the host's name off the hello it sent
-	// before it had one - the roster is not sent until there is a film, so this
-	// guest is precisely the one a rename could fail to reach.
+	// No roster is sent until there is a film, so this guest only has the name from
+	// the host's hello.
 	const early = await openGuest(context, { code, secret });
 	await expect(early.page.getByTestId('waiting-room')).toContainText('Connected to Host.', {
 		timeout: 45_000
@@ -97,8 +69,6 @@ test('the host says who it is, and guests both here and yet to come hear it', as
 		'a guest already waiting must learn the host renamed itself'
 	).toContainText('Connected to Mio.', { timeout: 45_000 });
 
-	// And whoever turns up next meets the host under its real name, rather than
-	// being introduced to "Host" and corrected later.
 	const late = await openGuest(context, { code, secret });
 	await expect(late.page.getByTestId('waiting-room')).toContainText('Connected to Mio.', {
 		timeout: 45_000
@@ -111,8 +81,7 @@ test('a name is said once, not once per room', async ({ page }) => {
 	await openRoom(page);
 	await nameYourself(page, 'host-name', 'Mio');
 
-	// A new room in the same browser is the same person. Without this the name
-	// would be a per-room chore, which is worse than the fallback it replaces.
+	// A new room in the same browser keeps the name.
 	await openRoom(page);
 	await expect(page.getByTestId('host-name-name'), 'the room must remember who you are').toHaveText(
 		'Mio'
@@ -120,14 +89,9 @@ test('a name is said once, not once per room', async ({ page }) => {
 });
 
 /**
- * The names in this file all arrive over the wire, and a guest is not a trusted
- * client: it is a browser someone else has the devtools for. The host is what
- * states every name to everyone else, so a name it takes at face value is not
- * one guest's problem - it is the whole room's presence line and roster.
- *
- * Forged at the transport rather than through the name tag, because the tag
- * normalises before it sends. The gap being tested is the wire, which the UI
- * cannot reach - so the test has to be the thing the UI is not.
+ * A guest's name is peer input, and the host restates it to the whole room. The
+ * oversized name is forged at the data channel because the name tag normalises
+ * before it sends.
  */
 test('a name off the wire cannot wreck the room it lands in', async ({ page, context }) => {
 	const { code, secret } = await openHost(page, 'tiny-60s.mp4');
@@ -144,14 +108,14 @@ test('a name off the wire cannot wreck the room it lands in', async ({ page, con
 						data = JSON.stringify(m);
 					}
 				} catch {
-					// Not ours to fix: pass it on exactly as it was.
+					// Not JSON after all: pass it on untouched.
 				}
 			}
 			return (send as (d: unknown) => void).call(this, data);
 		};
 	});
-	// Not through openGuest: the forged send has to be installed before any
-	// page script runs, so the page is made first and the URL built by hand.
+	// Not through openGuest: the patched send has to be installed before any page
+	// script runs.
 	await guest.goto(guestPath({ code, secret }));
 
 	await until(
@@ -160,8 +124,7 @@ test('a name off the wire cannot wreck the room it lands in', async ({ page, con
 		{ what: 'the guest to reach the host and say who it is', timeout: 60_000 }
 	);
 
-	// Locally this is an ordinary rename to "Alice" - the tag says so. What
-	// leaves the tab is 100,000 characters.
+	// The tag shows "Alice"; what leaves the tab is 100,000 characters.
 	await nameYourself(guest, 'guest-name', 'Alice');
 
 	const named = await until(
@@ -170,9 +133,7 @@ test('a name off the wire cannot wreck the room it lands in', async ({ page, con
 		{ what: 'the forged name to reach the host', timeout: 45_000 }
 	);
 
-	// NAME_MAX in identity.ts. Unbounded, this was every remaining screen in the
-	// room: the host's presence line, the roster the host re-states to the other
-	// guests, and the barrier's "Waiting for X to catch up".
+	// 24 is NAME_MAX in identity.ts.
 	expect(
 		named.peers[0].name.length,
 		'the host must bound a name before it states it to the room'

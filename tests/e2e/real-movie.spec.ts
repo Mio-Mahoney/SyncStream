@@ -3,18 +3,9 @@ import { expect, test } from '@playwright/test';
 import { fixture, openGuest, openHost, snapshot, until, videoTime } from './helpers';
 
 /**
- * A real movie, when one is present. The committed fixtures are synthetic
- * shapes generated to provoke one code path each; this spec is the opposite
- * claim: a genuine full-length film -- whatever container quirks, codec
- * profile, and keyframe cadence a real encoder produced -- goes through the
- * whole pipeline and plays. Real content is what the probe's thresholds and
- * tier messages are calibrated against, and this is where that calibration
- * meets an actual film instead of a testsrc2 pattern.
- *
- * Gitignored by design (size, and it is other people's content): symlink any
- * real film to tests/fixtures/real-movie.mp4 to light this up. CI never has
- * one, so CI skips this -- like scale.spec.ts, it is a scale check for a
- * machine that has the goods.
+ * A real full-length film through the whole pipeline; the committed fixtures are
+ * all synthetic. The film is gitignored, so this skips unless one is symlinked
+ * to tests/fixtures/real-movie.mp4. CI never has one.
  */
 const movie = fixture('real-movie.mp4');
 
@@ -28,10 +19,6 @@ test.describe(() => {
 	test('a real movie is classified honestly and plays end to end', async ({ page, context }) => {
 		const { code, secret } = await openHost(page, 'real-movie.mp4');
 
-		// Whatever tier the probe picks, it must pick one and it must not be
-		// reject: a mainstream film off a shelf is the product's whole reason to
-		// exist, and a reject here means a threshold or a codec verdict is
-		// calibrated against fixtures instead of films.
 		const probed = await until(
 			() => snapshot(page),
 			(s) => s.tier !== null,
@@ -44,18 +31,16 @@ test.describe(() => {
 			() => snapshot(guest),
 			(s) => s.ttff !== null,
 			{
-				// Generous by design: a transcode-tier film pays for its first
-				// encode here, and this spec's claim is "it works", not a latency
-				// bar the synthetic fixtures already hold elsewhere.
+				// Generous: a transcode-tier film pays for its first encode here, and
+				// this spec does not assert a latency bar.
 				what: 'first frame of a real film',
 				timeout: 120_000
 			}
 		);
 
-		// From the top. A film's edit list can start a couple of frames after its
-		// first keyframe (an x265 rip does), and a stream that begins on the edit
-		// throws that keyframe away and its whole GOP with it: this film's first
-		// ten seconds, missing from every guest, while the host watched them.
+		// An edit list can start a couple of frames after the first keyframe (an
+		// x265 rip does). A stream that begins on the edit drops that keyframe and
+		// its whole GOP, so check the guest is buffered from the top.
 		const start = await guest.evaluate(() => {
 			const v = document.querySelector('video') as HTMLVideoElement;
 			return v.buffered.length > 0 ? v.buffered.start(0) : -1;

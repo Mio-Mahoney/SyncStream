@@ -79,8 +79,7 @@ describe('Reassembler', () => {
 	test('REVIEW F-03: a frame claiming many chunks while sending none costs nothing', () => {
 		const r = new Reassembler();
 		// 4096 claimed chunks is past the payload cap and refused outright; 1000
-		// is inside it, and each such frame used to allocate a 1000-slot array
-		// that nothing ever freed.
+		// is inside it, so those frames have to be bounded by the pending cap.
 		expect(() => r.push(frame(0, 0, 4096, 0))).toThrow(/exceeds/);
 		for (let id = 0; id < 50_000; id++) r.push(frame(id, 0, 1000, 0));
 		expect(r.pendingCount).toBeLessThanOrEqual(MAX_PENDING_REQUESTS);

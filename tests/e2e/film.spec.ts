@@ -1,11 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { fixture, openGuest, openHost, snapshot, until } from './helpers';
 
-/**
- * The room could account for every person in it and never once said what was on.
- * A guest's whole page was "Room RHBGFD / 0:00 / 1:00 / Watching with Host." -
- * everybody present, and no mention of the only reason they came.
- */
+/** The room names the film that is on, to the host and to guests. */
 
 /** The name the room reports, or null if no screen carries one. */
 const nowPlaying = (p: Page, testid: string) =>
@@ -17,10 +13,8 @@ const nowPlaying = (p: Page, testid: string) =>
 test('the room says what it is watching, to both ends of it', async ({ page, context }) => {
 	const { code, secret } = await openHost(page, 'tiny-60s.mp4');
 
-	// Deliberately after the host has picked. The title rides on `ready`, which a
-	// latecomer only gets in reply to its hello - so a title captured when the
-	// file was chosen, rather than read at send time, would leave every guest who
-	// arrives once the film is on watching an unnamed one. That is most guests.
+	// The guest joins after the host has picked: the title rides on `ready`, which
+	// a latecomer only gets in reply to its hello.
 	const { page: guest } = await openGuest(context, { code, secret });
 	await until(
 		() => snapshot(guest),
@@ -34,9 +28,7 @@ test('the room says what it is watching, to both ends of it', async ({ page, con
 	expect(await nowPlaying(guest, 'guest-now-playing')).toBe('tiny-60s.mp4');
 	expect(await nowPlaying(page, 'host-now-playing')).toBe('tiny-60s.mp4');
 
-	// The host's copy has a second job: "Change video" opens a picker reading
-	// "Drop a video here" and nothing said which film it would replace. So the
-	// name has to be on screen with that control, not merely somewhere.
+	// The title must sit with the "Change video" control, which replaces that film.
 	const bar = page.getByTestId('host-now-playing');
 	await expect(bar).toBeInViewport({ ratio: 1 });
 	const gap = await page.evaluate(() => {
@@ -63,10 +55,8 @@ test('a second film renames the room, on both ends', async ({ page, context }) =
 	await page.getByTestId('change-video').click();
 	await page.getByTestId('file-input').setInputFiles(fixture('no-audio.mp4'));
 
-	// Both ends, because they fail apart: the host reads its own file's name and
-	// would be right no matter what the wire did, while the guest is told - so a
-	// name that never crossed on the second `ready` leaves only the guest wrong,
-	// watching a film the room calls something else.
+	// Both ends: the host reads its own file's name, while the guest only knows
+	// what crossed on the second `ready`.
 	await until(
 		() => nowPlaying(page, 'host-now-playing'),
 		(t) => t === 'no-audio.mp4',
@@ -92,9 +82,6 @@ test('a file the host cannot play never renames the film that is on', async ({ p
 	await page.getByTestId('change-video').click();
 	await page.getByTestId('file-input').setInputFiles(fixture('gen.sh'));
 
-	// The rejection displaced nothing: the film everyone is watching is still the
-	// one they were watching, and the room must keep calling it by its name rather
-	// than by the name of a file it refused.
 	await expect(page.getByTestId('unplayable')).toBeVisible();
 	expect(await nowPlaying(page, 'host-now-playing')).toBe('tiny-60s.mp4');
 });

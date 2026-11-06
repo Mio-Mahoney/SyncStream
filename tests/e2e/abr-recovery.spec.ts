@@ -3,19 +3,9 @@ import { expect, test } from '@playwright/test';
 import { fixture, openGuest, openHost, snapshot, throttle, until, videoTime } from './helpers';
 
 /**
- * PLAN.md Phase 4's second acceptance criterion: "Lift the throttle and it
- * returns to native within ~15s."
- *
- * This needs the long fixture, and not for realism's sake. Against the 60s
- * tiny-60s.mp4 the assertion is not merely flaky, it is unobservable: the
- * moment the cap lifts, Shaka pulls the entire remaining file into its buffer
- * within a couple of seconds and then stops fetching. With no segments in
- * flight the bandwidth estimator gets no samples, so it never revises upward
- * and the guest finishes the film on whatever rung it was throttled onto. A
- * 30-minute file cannot fit in the buffer, so the fetches -- and therefore the
- * estimates, and therefore the upshift -- keep coming.
- *
- * Generate it with: bash tests/fixtures/gen.sh --large
+ * After the throttle lifts, the guest climbs back to the native rung. Needs the
+ * 30-minute fixture: a 60s film fits in Shaka's buffer once the cap lifts, so
+ * fetching stops and the bandwidth estimator gets no samples to upshift on.
  */
 const large = fixture('large-2gb.mp4');
 
@@ -39,8 +29,7 @@ test.describe(() => {
 			}
 		);
 
-		// The barrier would pause the room the moment the guest starves, which
-		// would mask what ABR did. This test is about the ladder.
+		// The barrier would pause the room when the guest starves and mask what ABR did.
 		await page.getByLabel('Pause when someone falls behind').uncheck();
 
 		await throttle(page, 1_500_000);
@@ -66,9 +55,7 @@ test.describe(() => {
 				timeout: 120_000
 			}
 		);
-		// The plan says ~15s. Shaka's estimator is deliberately conservative on
-		// the way up, so this asserts the behaviour with room rather than
-		// pinning a number the estimator never promised.
+		// Shaka's estimator is conservative on the way up, so the bound is generous.
 		expect(Date.now() - liftedAt, 'time to return to native').toBeLessThan(60_000);
 
 		await until(

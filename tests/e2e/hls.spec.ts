@@ -3,16 +3,10 @@ import { landedSeek, openGuest, openRoom, snapshot, until, videoTime } from './h
 import { playing, putOnLink, startLinkServer, type LinkServer } from './link-server';
 
 /**
- * A film put on as a stream: a link to an HLS playlist whose pieces are MP4
- * fragments (media/hls.ts, media/hls-source.ts).
- *
- * The host relays here too. It passes the stream's own pieces on as rep 0 and
- * the room is served from the same origin it is served from for a file, so a
- * guest cannot tell the difference and none of what a guest does is covered
- * again. What these cover is what a stream is that a file is not: many
- * addresses instead of one, a grid cut by somebody else, a rendering to be
- * chosen, and several shapes that cannot be relayed and have to be refused by
- * name rather than found out as a player error.
+ * A film put on as a link to an HLS playlist of fMP4 pieces (media/hls.ts,
+ * media/hls-source.ts). Guests are served from the same origin as for a file,
+ * so these cover only what differs for a stream: many addresses, a grid cut by
+ * the publisher, a rendering to choose, and the shapes that must be refused.
  */
 
 let links: LinkServer;
@@ -35,7 +29,7 @@ test('a stream put on by link plays for the room, relayed piece by piece', async
 	const { code, secret, errors } = await openRoom(page);
 	await putOnLink(page, links.url('open', FILM));
 
-	// A playlist is called "master"; the film is named after where it is kept.
+	// A playlist is called "master"; the film is named after its directory.
 	await expect(page.getByTestId('host-now-playing')).toContainText('film', { timeout: 30_000 });
 	expect((await snapshot(page)).tier).toBe('direct');
 
@@ -51,16 +45,14 @@ test('a stream put on by link plays for the room, relayed piece by piece', async
 	await playing(guest, 'the guest to be watching the stream');
 	await playing(page, 'the host to be watching the stream');
 
-	// The lower rungs are made here from the stream's pieces, as they are from a
-	// file's segments: the encoder was handed somebody else's fMP4 and took it.
+	// Lower rungs are encoded from the stream's pieces, as from a file's segments.
 	await until(
 		() => snapshot(page),
 		(s) => s.availableRungs.length > 1,
 		{ what: 'an encoded rung to warm from the stream', timeout: 60_000 }
 	);
 
-	// The better of the two renderings and the soundtrack that goes with it,
-	// and nothing of the rendering that was not chosen.
+	// Only the better of the two renderings and its soundtrack are fetched.
 	const asked = paths('open');
 	expect(asked.filter((p) => p === 'film/master.m3u8')).toHaveLength(1);
 	expect(asked).toContain('film/720p/index.m3u8');
@@ -68,8 +60,7 @@ test('a stream put on by link plays for the room, relayed piece by piece', async
 	expect(asked.some((p) => p.startsWith('film/720p/seg'))).toBe(true);
 	expect(asked.some((p) => p.startsWith('film/audio/seg'))).toBe(true);
 	expect(asked.filter((p) => p.startsWith('film/180p/'))).toEqual([]);
-	// Pieces are asked for whole, with a plain GET: no Range for a server to
-	// refuse, and no preflight for it to fail.
+	// Pieces are fetched whole with a plain GET: no Range to refuse, no preflight to fail.
 	expect(links.hits.every((h) => h.method === 'GET')).toBe(true);
 	expect(links.hits.filter((h) => h.path.endsWith('.m4s')).every((h) => h.range === null)).toBe(
 		true
@@ -93,9 +84,8 @@ test("a seek lands where the stream's own grid says it should, for the guest too
 		{ what: 'the guest to paint a frame', timeout: 60_000 }
 	);
 
-	// Two-second pieces, not the origin's four: 13s is in piece 6 of 30 by the
-	// playlist, and it is the playlist the index was made from. The guest asks,
-	// and has a frame it can show there; the host is taken to the same place.
+	// The playlist's pieces are two seconds, not the origin's four, so 13s is in
+	// piece 6 of 30.
 	await landedSeek(guest, 13);
 	await until(
 		() => videoTime(page),
@@ -109,8 +99,8 @@ test("a seek lands where the stream's own grid says it should, for the guest too
 });
 
 test('a stream plays from a server that cannot send part of a file', async ({ page }) => {
-	// The refusal a single file gets from this server (link.spec) does not
-	// apply: a stream's pieces are files of their own, asked for whole.
+	// Unlike a single file (link.spec), a stream's pieces are fetched whole, so
+	// the server needs no Range support.
 	const { errors } = await openRoom(page);
 	await putOnLink(page, links.url('whole', FILM));
 	await expect(page.getByTestId('host-now-playing')).toBeVisible({ timeout: 30_000 });
@@ -128,7 +118,7 @@ test('a link straight to one rendering plays, its pieces byte ranges of one file
 	await page.getByTestId('play').click();
 	await playing(page, 'the host to be watching it');
 
-	// One address for every piece, told apart by which bytes of it are asked for.
+	// One address for every piece, told apart by byte range.
 	const pieces = links.hits.filter((h) => h.path.endsWith('ranged/index.m4s'));
 	expect(pieces.length).toBeGreaterThan(2);
 	expect(pieces.every((h) => /^bytes=\d+-\d+$/.test(h.range ?? ''))).toBe(true);
@@ -153,7 +143,7 @@ test('streams that cannot be relayed are each refused as what they are, in the r
 	await expect(guest.getByTestId('reject-reason')).toHaveAttribute('data-fault', 'live', {
 		timeout: 30_000
 	});
-	// Said from the playlists alone, before any of the film was fetched.
+	// Refused from the playlists alone, before any of the film is fetched.
 	expect(links.hits.filter((h) => !h.path.endsWith('.m3u8'))).toEqual([]);
 
 	links.rewrite = (path, text) =>
@@ -177,7 +167,7 @@ test('streams that cannot be relayed are each refused as what they are, in the r
 	await expect(notice).toHaveAttribute('data-fault', 'container', { timeout: 30_000 });
 	await expect(notice).toContainText('same pieces');
 
-	// The picker is still there, with the address in it, after every one.
+	// The picker is still there, with the address in it.
 	await expect(page.getByTestId('link-input')).toBeEnabled();
 	await expect(page.getByTestId('link-input')).toHaveValue(
 		links.url('open', 'hls/muxed/index.m3u8')
@@ -185,7 +175,8 @@ test('streams that cannot be relayed are each refused as what they are, in the r
 });
 
 test("pieces kept on a server that won't share are refused for that", async ({ page }) => {
-	// The playlists are served to anyone; what they name is somewhere that is not.
+	// The playlists are served openly; the pieces they name are on the 'closed'
+	// server, which sends no CORS header.
 	const closed = links.url('closed', 'hls/film/');
 	links.rewrite = (path, text) =>
 		path.endsWith('/index.m3u8')
@@ -202,9 +193,8 @@ test("pieces kept on a server that won't share are refused for that", async ({ p
 });
 
 /**
- * The same failure a linked file can have (link.spec), across many addresses
- * instead of one: the pieces stop being served, and what is asked again to
- * find out whether they are back is the piece that was refused.
+ * As for a linked file (link.spec), across many addresses: the retry asks again
+ * for the piece that was refused.
  */
 test('a stream that dies mid-film is explained to everyone, and resumes if it comes back', async ({
 	page,
@@ -224,8 +214,8 @@ test('a stream that dies mid-film is explained to everyone, and resumes if it co
 	await playing(guest, 'the guest to be watching');
 
 	links.kill();
-	// Somewhere nothing has been fetched yet, so the next piece has to come off
-	// the stream, and the stream now refuses.
+	// Seek to where nothing has been fetched, so the next piece must come off the
+	// dead stream.
 	await page.getByTestId('seek').fill('50');
 	await page.getByTestId('seek').dispatchEvent('change');
 

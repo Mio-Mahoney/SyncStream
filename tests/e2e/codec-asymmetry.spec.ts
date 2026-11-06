@@ -2,27 +2,17 @@ import { expect, test } from '@playwright/test';
 import { openGuest, openHost, snapshot, until, videoTime } from './helpers';
 
 /**
- * The host decides what is playable in its own browser, for a file only it
- * has, and a guest's browser may disagree. The case on record is HEVC: native
- * on the host's machine, absent on the guest's.
- *
- * What happens then is not what was feared. The guest's player drops the
- * representation it cannot decode when it loads the manifest, and what is left
- * is the H.264 ladder the host encodes for slow links - so the guest is served
- * a rung it can play, and reaches a first frame. This pins that down, because
- * nothing else did: every other spec runs both ends in one browser, where the
- * two can never disagree.
- *
- * The guest here is one that says it cannot decode HEVC, through both of the
- * questions a player asks. A decoder that claims support and then fails is a
- * different failure and is not what this covers.
+ * A guest whose browser cannot decode the host's native HEVC rung. Its player
+ * drops that representation when it loads the manifest and plays the H.264
+ * ladder instead. The guest denies HEVC through both isTypeSupported and
+ * decodingInfo; a decoder that claims support and then fails is not covered.
  */
 test('a guest that cannot decode the native rung is served one it can', async ({
 	page,
 	context
 }) => {
 	const { code, secret } = await openHost(page, 'hevc.mp4');
-	// The premise: HEVC plays natively on the host, so its native rung is HEVC.
+	// Premise: HEVC plays natively on the host, so its native rung is HEVC.
 	await until(
 		() => snapshot(page),
 		(s) => s.tier === 'direct',

@@ -2,15 +2,9 @@ import { expect, test } from '@playwright/test';
 import { fixture, openGuest, openRoom, snapshot, throttle, until, videoTime } from './helpers';
 
 /**
- * Pressing play while the room is being held for someone is a decision to
- * stop waiting for them, and the film has always obeyed it. The banner did
- * not: the barrier only speaks when the list of who is behind changes, nobody
- * had caught up, and so "Waiting for Guest 412 to catch up" stayed on every
- * screen over a film that was running.
- *
- * The second half is what the fix must not turn into: a barrier that re-arms
- * on the guest's next status report and pauses the film a second after
- * somebody deliberately started it.
+ * Pressing play while the room is held for someone takes the waiting banner
+ * down on every screen, and the barrier must not re-arm on the guest's next
+ * status report.
  */
 test('playing through the barrier takes its banner down, and it stays down', async ({
 	page,
@@ -43,8 +37,7 @@ test('playing through the barrier takes its banner down, and it stays down', asy
 	);
 	await expect(guest.getByTestId('waiting')).toBeHidden();
 
-	// Several status ticks later the film is still running and nobody is being
-	// waited for, whether or not the guest has caught up.
+	// Several status ticks later, whether or not the guest has caught up.
 	await until(
 		() => videoTime(page),
 		(t) => t > 3,

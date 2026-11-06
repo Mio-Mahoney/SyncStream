@@ -6,12 +6,10 @@ import type { Page } from '@playwright/test';
 import { fixture, until, videoTime } from './helpers';
 
 /**
- * The far side of a link: the server a film or a stream is fetched from when
- * it is not on the host's disk (media/remote.ts).
- *
- * It is a different origin from the app (another port), so the browser applies
- * CORS to it exactly as it would to a real host. The first path segment picks
- * what kind of server it is, and the rest is a path under tests/fixtures.
+ * The server a linked film or stream is fetched from (media/remote.ts). It is a
+ * different origin from the app (another port), so the browser applies CORS to
+ * it. The first path segment picks the kind of server; the rest is a path under
+ * tests/fixtures.
  */
 
 export type Hit = { method: string; path: string; range: string | null };
@@ -22,13 +20,10 @@ export type ServerKind = 'open' | 'closed' | 'whole' | 'page';
 export type LinkServer = {
 	url(kind: ServerKind, file: string): string;
 	hits: Hit[];
-	/** Every request from now on is refused, the way an expired link is. */
+	/** Every request from now on gets a 403, the way an expired link does. */
 	kill(): void;
 	revive(): void;
-	/**
-	 * Edits a playlist on its way out, given the path it was asked for. How a
-	 * test says what kind of stream this is, without a fixture for each.
-	 */
+	/** Edits a playlist on its way out, given the path it was asked for. */
 	rewrite: (path: string, text: string) => string;
 	close(): Promise<void>;
 };
@@ -58,8 +53,7 @@ export async function startLinkServer(): Promise<LinkServer> {
 		const range = req.headers.range ?? null;
 		hits.push({ method: req.method ?? '', path: pathname, range });
 
-		// The bare minimum a real file host sends. Deliberately no
-		// Access-Control-Expose-Headers: Content-Range is unreadable cross-origin
+		// No Access-Control-Expose-Headers: Content-Range is unreadable cross-origin
 		// on most servers, and the reader has to work without it.
 		const cors: Record<string, string> =
 			kind === 'closed' ? {} : { 'access-control-allow-origin': '*' };

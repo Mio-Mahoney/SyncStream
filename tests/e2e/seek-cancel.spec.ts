@@ -4,18 +4,10 @@ import { openGuest, openHost, snapshot, throttle, until, videoTime } from './hel
 type Sent = Record<number, { chunks: number; total: number }>;
 
 /**
- * PLAN.md Phase 2: a seek must not leave orphaned requests in flight.
- *
- * The guest has always said so - it sends `segCancel` for everything a seek
- * abandons - and the host had always ignored it, pushing each abandoned
- * segment to completion through the one constrained resource in the room,
- * alongside the segment the guest was now actually waiting for.
- *
- * Read off the wire rather than off a clock, because the claim is about bytes:
- * the guest's own outgoing `segCancel`s say which requests it gave up on, the
- * host's outgoing frames say how much of each it sent (wire.ts: a 13-byte
- * header of type, request id, chunk index, chunk count), and no request in the
- * first set may appear whole in the second.
+ * The host must stop sending a segment once the guest cancels it. Read off the
+ * wire: the guest's outgoing `segCancel`s name the requests it gave up on, and
+ * the host's outgoing frames (wire.ts: a 13-byte header of type, request id,
+ * chunk index, chunk count) show how much of each it sent.
  */
 test('a seek stops the segments it abandoned instead of finishing them', async ({
 	page,
@@ -62,9 +54,8 @@ test('a seek stops the segments it abandoned instead of finishing them', async (
 	// The barrier would hold the room for the guest we are about to starve.
 	await page.getByLabel('Pause when someone falls behind').uncheck();
 
-	// Slow enough that a segment takes seconds to send. A guest that has
-	// landed somewhere keeps reading ahead, so by the time each seek below is
-	// made there is a fetch in flight for the position it leaves.
+	// Slow enough that a segment takes seconds to send, so each seek below leaves
+	// a read-ahead fetch in flight.
 	await throttle(page, 600_000);
 
 	// Each target is in a different segment, and all are past what the guest
@@ -89,8 +80,8 @@ test('a seek stops the segments it abandoned instead of finishing them', async (
 	}
 	expect(await videoTime(guest)).toBeGreaterThan(40);
 
-	// Long enough for an ignored cancel to have run to completion: lift the cap
-	// and anything the host is still sending finishes at once.
+	// Lift the cap so anything the host is still sending finishes; an ignored
+	// cancel shows up as a segment sent whole.
 	await throttle(page, null);
 	await until(
 		() => snapshot(page),
