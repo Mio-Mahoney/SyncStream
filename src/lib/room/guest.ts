@@ -403,6 +403,8 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 		filmId: string,
 		mpd: string,
 		duration: number,
+		/** The grid's length as the host states it, or null from a host that does not. */
+		segments: number | null,
 		title: string,
 		/** When the host's `ready` arrived, so the queue's share of first frame is measured. */
 		readyAt: number
@@ -423,7 +425,7 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 
 		loadedFilmId = filmId;
 		refusedFilmId = null;
-		mesh.noteDuration(duration);
+		mesh.noteDuration(duration, segments);
 		markTtffStart();
 		filmStartedAt = performance.now();
 		loadedAt = null;
@@ -603,10 +605,16 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 	 * does not arrive is that, and is not reported as a fault of its own.
 	 */
 	let sourceFaulted = false;
-	const queuePlayback = (filmId: string, mpd: string, duration: number, title: string) => {
+	const queuePlayback = (
+		filmId: string,
+		mpd: string,
+		duration: number,
+		segments: number | null,
+		title: string
+	) => {
 		const readyAt = performance.now();
 		playback = playback
-			.then(() => startPlayback(filmId, mpd, duration, title, readyAt))
+			.then(() => startPlayback(filmId, mpd, duration, segments, title, readyAt))
 			.catch((err: Error) => {
 				if (!closed) opts.onError(err);
 			});
@@ -733,6 +741,7 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 					msg.film,
 					msg.mpd,
 					Number.isFinite(msg.duration) ? msg.duration : 0,
+					Number.isInteger(msg.segments) && msg.segments > 0 ? msg.segments : null,
 					remoteTitle(msg.title)
 				);
 				break;

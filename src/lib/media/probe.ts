@@ -24,7 +24,7 @@
 import { createFile, MP4BoxBuffer } from 'mp4box';
 import type { Box, ISOFile, Movie, SampleEntry, Track as Mp4Track } from 'mp4box';
 import type { FaultCode } from '$lib/protocol/control';
-import type { ByteSource } from '$lib/media/bytes';
+import { memoryBytes, type ByteSource } from '$lib/media/bytes';
 import type {
 	AudioTrackInfo,
 	Capabilities,
@@ -112,7 +112,7 @@ function typeSupportChecker(name: string): TypeSupportChecker | null {
  * MediaSource where it exists, ManagedMediaSource where it does not (iPhone
  * Safari ships only the latter). Both answer the same question identically.
  */
-function playbackChecker(): TypeSupportChecker | null {
+export function playbackChecker(): TypeSupportChecker | null {
 	return typeSupportChecker('MediaSource') ?? typeSupportChecker('ManagedMediaSource');
 }
 
@@ -653,8 +653,9 @@ async function sniffContainer(file: ByteSource): Promise<Container> {
 	if (fourcc(head, 0) === 'RIFF' && fourcc(head, 8) === 'AVI ') return 'avi';
 	if (fourcc(head, 0) === 'OggS') return 'ogg';
 	if (fourcc(head, 0).slice(0, 3) === 'FLV') return 'flv';
-	// An HLS playlist, which is what a link to a "stream" usually turns out to
-	// be. It is text naming other files, and not one of them is this one.
+	// An HLS playlist someone saved and opened as a file. A link to one is read
+	// as a stream (remote.ts decides that before the probe is asked); off disk
+	// it is text naming other files, none of which came with it.
 	if (new TextDecoder().decode(head.subarray(0, 7)) === '#EXTM3U') return 'playlist';
 	return 'unknown';
 }
@@ -691,7 +692,8 @@ function unreadable(container: Container): { code: FaultCode; reason: string; re
 			return {
 				code: 'container',
 				reason:
-					'This is a streaming playlist (HLS), not a video file. Only an MP4 can be played so far.'
+					'This is a streaming playlist: a list of addresses, not a video. The segments it names are not in the file.',
+				remedy: "Paste the stream's link instead of opening the playlist file."
 			};
 		default:
 			return {
@@ -783,6 +785,29 @@ export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 	const movieDurationSec = info.timescale > 0 ? (info.duration || 0) / info.timescale : 0;
 	const durationSec = Math.max(movieDurationSec, video?.durationSec ?? 0, audio?.durationSec ?? 0);
 
+	return judgeTracks({ video, audio, durationSec, brands }, capabilities);
+}
+
+/** What a film's tracks are, before anyone has said whether they can be played. */
+export type TrackFacts = {
+	video: VideoTrackInfo | null;
+	audio: AudioTrackInfo | null;
+	durationSec: number;
+	brands: string[];
+};
+
+/**
+ * The verdict on a film's tracks: play them as they are, convert them, or
+ * refuse, and in every case why. Separate from the reading because there is
+ * more than one way to come by the facts - a file's moov says all of them, and
+ * a stream that arrives already cut (hls-source.ts) says them across an init
+ * segment, its first media segment and its playlist - and one verdict to reach
+ * whichever it was.
+ */
+export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Promise<ProbeResult> {
+	const capabilities = known ?? (await detectCapabilities());
+	const { video, audio, durationSec, brands } = facts;
+
 	if (!video && !audio) {
 		const result = rejected(
 			'empty',
@@ -854,6 +879,37 @@ export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 		durationSec,
 		brands,
 		capabilities
+	};
+}
+
+/** What one init segment declares: the parsed file, and the first track of each kind. */
+export type InitTracks = {
+	iso: ISOFile;
+	video: VideoTrackInfo | null;
+	audio: AudioTrackInfo | null;
+	brands: string[];
+};
+
+/**
+ * Reads an init segment (ftyp + moov, no samples) the way `probeFile` reads a
+ * file's moov. Everything a sample table would have said - duration, frame
+ * rate, keyframe spacing, bitrate - comes back as zero, and is the caller's to
+ * fill in from wherever the stream keeps it. Null when the bytes hold no moov.
+ */
+export async function readInit(init: Uint8Array): Promise<InitTracks | null> {
+	const { iso, getInfo } = newIsoFile();
+	append(iso, MP4BoxBuffer.fromArrayBuffer(init.slice().buffer, 0));
+	const info = getInfo();
+	if (!info) return null;
+
+	const file = memoryBytes('init', init);
+	const videoSrc = info.videoTracks?.[0];
+	const audioSrc = info.audioTracks?.[0];
+	return {
+		iso,
+		video: videoSrc ? await videoTrackInfo(file, iso, videoSrc) : null,
+		audio: audioSrc ? await audioTrackInfo(iso, audioSrc) : null,
+		brands: info.brands ?? []
 	};
 }
 

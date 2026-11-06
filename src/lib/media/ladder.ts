@@ -17,7 +17,6 @@ import {
 	LADDER,
 	NATIVE_REP,
 	SEGMENT_CACHE_BYTES,
-	SEGMENT_TARGET_SEC,
 	type AudioTrackInfo,
 	type ProbeResult,
 	type RepresentationInfo,
@@ -120,20 +119,23 @@ type Job = {
 	reject: (err: Error) => void;
 };
 
-export function createLadder(source: LadderSource, probe: ProbeResult): Ladder {
+export function createLadder(source: LadderSource, probe: ProbeResult, lastSegIdx: number): Ladder {
 	const video = probe.video;
 	const audio = probe.audio;
 	const videoTranscode = probe.videoAction === 'transcode';
 	const audioTranscode = probe.audioAction === 'transcode';
 
 	/**
-	 * A soft upper bound only. source.ts owns the exact index, and depending on it
-	 * here would be the second source of truth this module exists to avoid; all it
-	 * buys is not queueing pre-generation past the end of the movie. Inclusive, so
-	 * it is the last index and not the count: ceil() is how many segments a
-	 * target-length grid holds, and the last of N is N-1.
+	 * Where pre-generation stops: the last segment the source has. The source
+	 * owns the index and this is one number read off it, not a second copy of
+	 * it; all it buys is not queueing work past the end of the movie.
+	 *
+	 * It used to be guessed from the duration over the target segment length,
+	 * which is only good for a grid cut near the target. A stream's own pieces
+	 * need not be: at two seconds apiece the guess stopped warming rungs
+	 * half-way through the film.
 	 */
-	const maxSegIdx = Math.max(0, Math.ceil(probe.durationSec / SEGMENT_TARGET_SEC) - 1);
+	const maxSegIdx = Math.max(0, lastSegIdx);
 
 	const cache = new Map<string, Uint8Array>();
 	let cacheBytes = 0;

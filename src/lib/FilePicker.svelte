@@ -232,8 +232,8 @@
 	<form class="mt-3 flex w-full gap-2" onsubmit={submitLink} data-testid="link-form">
 		<input
 			bind:value={pasted}
-			placeholder="Or paste a link to an MP4"
-			aria-label="Link to a video file"
+			placeholder="Or paste a link to an MP4 or an .m3u8 stream"
+			aria-label="Link to a video file or stream"
 			inputmode="url"
 			autocapitalize="off"
 			autocomplete="off"

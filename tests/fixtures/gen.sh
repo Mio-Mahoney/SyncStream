@@ -34,6 +34,61 @@ src_audio() {
 # has legible motion" is bytes in git for nothing.
 h264_common="-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 60 -keyint_min 60 -sc_threshold 0 -crf 34"
 
+# Streams rather than files: HLS playlists with fMP4 pieces, which the host
+# relays as they are (src/lib/media/hls-source.ts). `gen.sh --hls` makes only
+# these, so adding one does not re-encode every committed MP4 beside it.
+hls() {
+	rm -rf hls
+	mkdir -p hls/film hls/ranged hls/muxed
+
+	echo "==> hls/film - two renderings and a soundtrack kept apart, in 2s pieces"
+	# The shape a packager makes and the one that can be passed straight on: a
+	# master playlist, a media playlist per rendering, sound in its own group.
+	# The second rendering is there to be passed over, so it is kept tiny.
+	# Two seconds a piece, not the origin's four, because a stream's grid is its
+	# publisher's and nothing downstream may assume the target length. A minute
+	# long because a player buffers thirty seconds ahead: anything shorter is
+	# fetched whole before a test can ask for a part of it nobody has yet.
+	# shellcheck disable=SC2046
+	ffmpeg -y -loglevel error $(src_video 60 1280x720 30) $(src_audio 60) \
+		-filter_complex "[0:v]split=2[hi][lo0];[lo0]scale=320:180[lo]" \
+		-map "[hi]" -map "[lo]" -map 1:a \
+		-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 60 -keyint_min 60 -sc_threshold 0 \
+		-crf:v:0 46 -crf:v:1 48 -c:a aac -b:a 64k \
+		-f hls -hls_time 2 -hls_playlist_type vod -hls_segment_type fmp4 \
+		-hls_flags independent_segments \
+		-hls_segment_filename 'hls/film/%v/seg%d.m4s' -hls_fmp4_init_filename 'init.mp4' \
+		-master_pl_name master.m3u8 \
+		-var_stream_map "v:0,agroup:aud,name:720p v:1,agroup:aud,name:180p a:0,agroup:aud,name:audio,default:yes" \
+		'hls/film/%v/index.m3u8'
+
+	echo "==> hls/ranged - one file, its pieces addressed as byte ranges of it"
+	# EXT-X-BYTERANGE: the playlist names the same address every time and says
+	# which bytes. A link straight to a media playlist, with no master above it.
+	# shellcheck disable=SC2046
+	ffmpeg -y -loglevel error $(src_video 10 640x360 30) \
+		-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 60 -keyint_min 60 -sc_threshold 0 -crf 38 \
+		-f hls -hls_time 2 -hls_playlist_type vod -hls_segment_type fmp4 -hls_flags single_file \
+		hls/ranged/index.m3u8
+
+	echo "==> hls/muxed - picture and sound in the same pieces, which is refused"
+	# What ffmpeg writes when asked for fMP4 HLS and nothing else. Relaying it
+	# would mean taking every piece apart, so for now it is refused by name.
+	# shellcheck disable=SC2046
+	ffmpeg -y -loglevel error $(src_video 4 640x360 30) $(src_audio 4) \
+		-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 60 -keyint_min 60 -sc_threshold 0 -crf 38 \
+		-c:a aac -b:a 96k \
+		-f hls -hls_time 2 -hls_playlist_type vod -hls_segment_type fmp4 \
+		hls/muxed/index.m3u8
+
+	du -sh hls/*
+}
+
+if [[ "${1:-}" == "--hls" ]]; then
+	hls
+	exit 0
+fi
+
 echo "==> tiny-60s.mp4 (H.264/AAC, faststart, 1080p) - the happy path"
 # Capped rather than crf: this one is 1080p for a full minute and is the fixture
 # most tests touch, so it earns the extra squeeze to stay ~5MB in git.
@@ -111,6 +166,8 @@ echo "==> fragmented.mp4 - already fMP4, so there is no sample table to cut from
 # Cut from tiny-60s.mp4 so the codecs are the ones that pass everywhere.
 ffmpeg -y -loglevel error -i tiny-60s.mp4 -t 10 -c copy \
 	-movflags frag_keyframe+empty_moov+default_base_moof fragmented.mp4
+
+hls
 
 if [[ "${1:-}" == "--large" ]]; then
 	echo "==> large-2gb.mp4 (gitignored, slow) - the Phase 0 reproduction file"

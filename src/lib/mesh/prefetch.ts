@@ -169,12 +169,20 @@ export class Prefetcher {
 		this.kick();
 	}
 
-	/** The film's length, so the window stops at the last segment. */
-	noteDuration(durationSec: number): void {
+	/**
+	 * The film's length, so the window stops at the last segment. `segments` is
+	 * the grid's own count, which the host states and which is exact.
+	 */
+	noteDuration(durationSec: number, segments?: number | null): void {
+		if (segments && Number.isInteger(segments) && segments > 0) {
+			this.#maxSegIdx = segments - 1;
+			return;
+		}
 		if (!Number.isFinite(durationSec) || durationSec <= 0) return;
-		// The same soft bound ladder.ts derives: the last index a target-length
-		// grid can hold. The real grid is cut at sync samples and may end a
-		// segment or so early; the failure memory absorbs the overshoot.
+		// Without a count, a soft bound: the last index a target-length grid can
+		// hold. A grid cut at sync samples may end a segment or so early, and the
+		// failure memory absorbs the overshoot. It is no bound at all for a grid
+		// somebody else cut, which is why the host says.
 		this.#maxSegIdx = Math.max(0, Math.ceil(durationSec / SEGMENT_TARGET_SEC) - 1);
 	}
 

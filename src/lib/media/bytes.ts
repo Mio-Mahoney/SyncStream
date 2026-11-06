@@ -31,6 +31,15 @@ export function fileBytes(file: File): ByteSource {
 	};
 }
 
+/** Bytes already in hand, for a reader that only knows how to ask for ranges. */
+export function memoryBytes(name: string, bytes: Uint8Array): ByteSource {
+	return {
+		name,
+		size: bytes.byteLength,
+		read: async (start, end) => bytes.slice(start, Math.min(end, bytes.byteLength)).buffer
+	};
+}
+
 /** Granularity of the index cache. The probe and the origin both read in 1MB steps. */
 const BLOCK_BYTES = 1024 * 1024;
 

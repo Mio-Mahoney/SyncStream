@@ -2,22 +2,21 @@
  * The host origin, assembled (PLAN.md 3).
  *
  * "The host becomes an origin server for its own local file." This is where
- * that becomes one object: source.ts reads byte ranges and emits rep 0's CMAF
- * segments, ladder.ts encodes the other rungs from those segments, manifest.ts
- * describes the result, and everything above here just asks for bytes by
- * (repId, track, segIdx) and neither knows nor cares which of those answered.
+ * that becomes one object: a source emits rep 0's CMAF segments (source.ts
+ * cuts them from a file, hls-source.ts passes a stream's own along), ladder.ts
+ * encodes the other rungs from those segments, manifest.ts describes the
+ * result, and everything above here just asks for bytes by (repId, track,
+ * segIdx) and neither knows nor cares which of those answered.
  */
 
 import { buildMpd, frameRateAttr } from './manifest';
-import { createSource } from './source';
-import type { ByteSource } from './bytes';
+import type { Source } from './source';
 import { createLadder, type Ladder } from './ladder';
 import {
 	LADDER,
 	NATIVE_REP,
 	type ManifestInput,
 	type Origin,
-	type ProbeResult,
 	type RepresentationInfo
 } from './types';
 import type { Track } from '$lib/protocol/control';
@@ -29,16 +28,22 @@ import type { Track } from '$lib/protocol/control';
  * `availableRungs()` riding the control channel onto Shaka's abr.restrictions
  * (PLAN.md 4.5), which is the same guarantee by the mechanism the plan names.
  */
-export async function createOrigin(file: ByteSource, probe: ProbeResult): Promise<Origin> {
+export async function createOrigin(source: Source): Promise<Origin> {
+	const probe = source.probe;
 	if (probe.tier === 'reject') {
+		source.close();
 		throw new Error(probe.reason);
 	}
 
-	const source = await createSource(file, probe);
+	// The last index either track's grid holds, so pre-generation stops where
+	// the film does. Off the grid itself, not off the duration: a stream's
+	// pieces are whatever length its publisher cut them.
+	const lastSegIdx =
+		Math.max(source.videoIndex?.segments.length ?? 0, source.audioIndex?.segments.length ?? 0) - 1;
 
 	let ladder: Ladder;
 	try {
-		ladder = createLadder(source, probe);
+		ladder = createLadder(source, probe, lastSegIdx);
 		// Fixes the codec strings the manifest needs. Fast: a few
 		// isConfigSupported calls, no encoding.
 		await ladder.ready();

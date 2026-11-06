@@ -135,8 +135,8 @@ export type Mesh = {
 	 * interval the guest already runs.
 	 */
 	tick(): void;
-	/** The film's length, so the prefetcher stops at the last segment. */
-	noteDuration(durationSec: number): void;
+	/** The film's length, in time and in segments, so the prefetcher stops at the last one. */
+	noteDuration(durationSec: number, segments?: number | null): void;
 	/** Host-side tracker bookkeeping: `keys` is peerId's complete cache, not a delta. */
 	handleHave(peerId: string, film: string, keys: string[]): void;
 	/** Host-side tracker answer. Only peers that are still connected. */
@@ -614,8 +614,8 @@ export function createMesh(opts: MeshOptions): Mesh {
 			prefetcher.kick();
 		},
 
-		noteDuration(durationSec: number): void {
-			prefetcher.noteDuration(durationSec);
+		noteDuration(durationSec: number, segments?: number | null): void {
+			prefetcher.noteDuration(durationSec, segments);
 		},
 
 		handleHave(peerId: string, forFilm: string, keys: string[]): void {

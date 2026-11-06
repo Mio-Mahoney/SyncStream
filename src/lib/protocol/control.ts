@@ -33,9 +33,12 @@ export type Role = 'host' | 'guest';
  * FaultNotice, so the shape is rendered once.
  */
 export type FaultCode =
-	/** Not an MP4 the origin can index: another container, or an already-fragmented one. */
+	/**
+	 * Not something the origin can index: another container, an MP4 that is
+	 * already fragmented, or a stream kept in a shape that cannot be relayed.
+	 */
 	| 'container'
-	/** An MP4 with no usable index: truncated or damaged. */
+	/** No usable index: a truncated or damaged MP4, or a stream whose playlist is broken. */
 	| 'damaged'
 	/** A track's codec cannot be decoded on the host, so it cannot be served. */
 	| 'codec'
@@ -61,6 +64,10 @@ export type FaultCode =
 	| 'unreachable'
 	/** The link's server answered with an error: expired, missing, failing. */
 	| 'http'
+	/** The link is a stream still being broadcast, with no fixed timeline to share. */
+	| 'live'
+	/** The link is a stream whose pieces are encrypted, so they cannot be passed on. */
+	| 'encrypted'
 	| 'unknown';
 
 export type Fault = {
@@ -150,6 +157,13 @@ export type Ready = {
 	 * alone cannot tell a repeat from a renamed copy of the same file.
 	 */
 	film: string;
+	/**
+	 * How many segments the film's grid holds, so a guest's prefetcher knows
+	 * where the film ends. It used to be guessed from the duration over the
+	 * target segment length, which holds for a grid the host cut itself and not
+	 * for a stream's, whose pieces are whatever length their publisher made them.
+	 */
+	segments: number;
 	/**
 	 * The rungs warm at this moment (see `Rungs`), carried here as well because
 	 * the guest decides its FIRST variant during `load()`, and `load()` starts

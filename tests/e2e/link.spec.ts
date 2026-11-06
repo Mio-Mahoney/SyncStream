@@ -1,9 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
-import { createReadStream, statSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { basename } from 'node:path';
-import { fixture, openGuest, openRoom, snapshot, until, videoTime } from './helpers';
+import { expect, test } from '@playwright/test';
+import { openGuest, openRoom, snapshot, until } from './helpers';
+import { playing, putOnLink, startLinkServer, type LinkServer } from './link-server';
 
 /**
  * A film put on by link instead of off the host's disk (media/remote.ts).
@@ -15,94 +12,8 @@ import { fixture, openGuest, openRoom, snapshot, until, videoTime } from './help
  * not be there, and may stop being there half-way through a film. The suite's
  * one sentence applies to each: when they can't watch, they are told why.
  *
- * The server below is that far side. It is a different origin from the app
- * (another port), so the browser applies CORS to it exactly as it would to a
- * real host, and the first path segment picks what kind of server it is.
+ * link-server.ts is that far side.
  */
-
-type Hit = { method: string; path: string; range: string | null };
-
-type LinkServer = {
-	/** `kind`: 'open' shares and serves ranges, 'closed' sends no CORS header, 'whole' ignores Range, 'page' is HTML. */
-	url(kind: 'open' | 'closed' | 'whole' | 'page', file: string): string;
-	hits: Hit[];
-	/** Every request from now on is refused, the way an expired link is. */
-	kill(): void;
-	revive(): void;
-	close(): Promise<void>;
-};
-
-async function startLinkServer(): Promise<LinkServer> {
-	const hits: Hit[] = [];
-	let dead = false;
-
-	const server: Server = createServer((req, res) => {
-		const { pathname } = new URL(req.url ?? '/', 'http://localhost');
-		const [, kind, name = ''] = pathname.split('/');
-		const range = req.headers.range ?? null;
-		hits.push({ method: req.method ?? '', path: pathname, range });
-
-		// The bare minimum a real file host sends. Deliberately no
-		// Access-Control-Expose-Headers: Content-Range is unreadable cross-origin
-		// on most servers, and the reader has to work without it.
-		const cors: Record<string, string> =
-			kind === 'closed' ? {} : { 'access-control-allow-origin': '*' };
-
-		if (dead) {
-			res.writeHead(403, cors).end();
-			return;
-		}
-		if (kind === 'page') {
-			res.writeHead(200, { ...cors, 'content-type': 'text/html' }).end('<html></html>');
-			return;
-		}
-
-		const path = fixture(basename(name));
-		let size: number;
-		try {
-			size = statSync(path).size;
-		} catch {
-			res.writeHead(404, cors).end();
-			return;
-		}
-
-		const m = /^bytes=(\d+)-(\d*)$/.exec(range ?? '');
-		if (!m || kind === 'whole') {
-			res.writeHead(200, { ...cors, 'content-type': 'video/mp4', 'content-length': size });
-			const whole = createReadStream(path);
-			res.on('close', () => whole.destroy());
-			whole.pipe(res);
-			return;
-		}
-		const start = Number(m[1]);
-		const end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
-		res.writeHead(206, {
-			...cors,
-			'content-type': 'video/mp4',
-			'content-length': end - start + 1,
-			'content-range': `bytes ${start}-${end}/${size}`,
-			'accept-ranges': 'bytes'
-		});
-		const part = createReadStream(path, { start, end });
-		res.on('close', () => part.destroy());
-		part.pipe(res);
-	});
-
-	await new Promise<void>((resolve) => server.listen(0, resolve));
-	const { port } = server.address() as AddressInfo;
-
-	return {
-		url: (kind, file) => `http://localhost:${port}/${kind}/${file}`,
-		hits,
-		kill: () => (dead = true),
-		revive: () => (dead = false),
-		close: () =>
-			new Promise<void>((resolve) => {
-				server.closeAllConnections();
-				server.close(() => resolve());
-			})
-	};
-}
 
 let links: LinkServer;
 test.beforeEach(async () => {
@@ -111,20 +22,6 @@ test.beforeEach(async () => {
 test.afterEach(async () => {
 	await links.close();
 });
-
-const putOnLink = async (page: Page, url: string) => {
-	await page.getByTestId('link-input').fill(url);
-	await page.getByTestId('link-submit').click();
-};
-
-const playing = async (p: Page, what: string) => {
-	const was = await videoTime(p);
-	await until(
-		() => videoTime(p),
-		(t) => t > was + 0.5,
-		{ what, timeout: 30_000 }
-	);
-};
 
 test('a film put on by link plays for the room, read in ranges and never whole', async ({
 	page,
@@ -234,13 +131,13 @@ test('a dead link, a missing file and a web page are each called what they are',
 	await expect(notice).toHaveAttribute('data-fault', 'unreachable', { timeout: 30_000 });
 });
 
-test('a playlist link is refused as a playlist without a request being made', async ({ page }) => {
+test('a DASH manifest is refused as one without a request being made', async ({ page }) => {
 	await openRoom(page);
-	await putOnLink(page, links.url('open', 'master.m3u8'));
+	await putOnLink(page, links.url('open', 'film.mpd'));
 
 	const notice = page.getByTestId('unplayable');
 	await expect(notice).toHaveAttribute('data-fault', 'container');
-	await expect(notice).toContainText('playlist');
+	await expect(notice).toContainText('DASH');
 	expect(links.hits).toEqual([]);
 	expect((await snapshot(page)).tier, 'the probe must not have run').toBeNull();
 });

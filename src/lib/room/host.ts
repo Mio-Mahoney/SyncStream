@@ -10,7 +10,9 @@
 import { resolve } from '$app/paths';
 import { filmTitle } from '$lib/film';
 import { fallbackName, remoteName } from '$lib/identity';
-import { cacheIndexReads, fileBytes, type ByteSource } from '$lib/media/bytes';
+import { fileBytes } from '$lib/media/bytes';
+import { fileFeed, type Feed } from '$lib/media/feed';
+import { hlsFeed } from '$lib/media/hls-source';
 import { createOrigin } from '$lib/media/origin';
 import { openRemote, type Link, type RemoteSource } from '$lib/media/remote';
 import { configureHostPlayer, createPlayer, describePlaybackError } from '$lib/media/shaka/config';
@@ -19,7 +21,6 @@ import {
 	rememberFailuresWhile,
 	unregisterSyncStreamScheme
 } from '$lib/media/shaka/scheme';
-import { probeFile } from '$lib/media/probe';
 import { LADDER, probeFault, type Origin, type ProbeResult } from '$lib/media/types';
 import { createMesh, type Mesh } from '$lib/mesh/mesh';
 import {
@@ -430,6 +431,7 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 			duration: origin.durationSec,
 			title,
 			film,
+			segments: Math.max(origin.segmentCount('video'), origin.segmentCount('audio')),
 			rungs: origin.availableRungs()
 		});
 		if (sourceFault) link.channels.sendControl({ t: 'sourceFault', film, fault: sourceFault });
@@ -808,29 +810,26 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 	};
 
 	/**
-	 * `local` is the file when the bytes are on our own disk, and `link` is what
-	 * they are being read through when they are not. Exactly one is set.
+	 * `feed` is the film as offered (feed.ts). `local` is the file when its
+	 * bytes are on our own disk, and `link` is what they are being read through
+	 * when they are not. Exactly one of those two is set.
 	 */
 	const putOn = async (
-		bytes: ByteSource,
+		feed: Feed,
 		local: File | null,
 		link: RemoteSource | null
 	): Promise<ProbeResult> => {
-		const nextTitle = filmTitle(bytes.name);
-		// The probe and the origin each read the index. Off a link that is the
-		// same download twice (see cacheIndexReads), so it is remembered between
-		// them and let go the moment the origin has what it needs.
-		const index = link ? cacheIndexReads(bytes) : null;
-		const src = index?.bytes ?? bytes;
+		const nextTitle = filmTitle(feed.name);
 
 		const probeStarted = performance.now();
 		let probe: ProbeResult;
 		try {
-			probe = await probeFile(src);
+			probe = await feed.probe();
 		} catch (err) {
-			// A link that stopped answering between being opened and being read.
-			// A local read failing here is left as it always was: thrown, and
-			// the picker's to show.
+			// A link that stopped answering between being opened and being read,
+			// or a stream in a shape that leaves nothing to probe. A local read
+			// failing here is left as it always was: thrown, and the picker's to
+			// show.
 			if (!link) throw err;
 			link.close();
 			throw refused(nextTitle, faultOf(err, 'unreachable'));
@@ -848,13 +847,12 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		let next: Origin;
 		const originStarted = performance.now();
 		try {
-			next = await createOrigin(src, probe);
+			next = await createOrigin(await feed.open(probe));
 			stats.timings.originMs = Math.round(performance.now() - originStarted);
 		} catch (err) {
 			link?.close();
 			throw refused(nextTitle, faultOf(err, 'encoder'));
 		}
-		index?.drop();
 		if (closed) {
 			next.close();
 			link?.close();
@@ -958,13 +956,15 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 	 * playback exactly as they were, and the room is told the switch did not
 	 * happen. Only once the new origin exists does the old one go.
 	 */
-	const setFile = (file: File): Promise<ProbeResult> => putOn(fileBytes(file), file, null);
+	const setFile = (file: File): Promise<ProbeResult> =>
+		putOn(fileFeed(fileBytes(file), false), file, null);
 
 	/**
 	 * The same, for a film behind a link. Opening it is the first thing that
 	 * can fail and the most likely to: a server that will not share with other
 	 * sites, or cannot send part of a file, is refused here by name, before
-	 * anything is probed.
+	 * anything is probed. Opening is also what says whether the link is one
+	 * file or a stream's playlist, which the address alone does not.
 	 */
 	const setLink = async (link: Link): Promise<ProbeResult> => {
 		let opened: RemoteSource;
@@ -973,7 +973,9 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		} catch (err) {
 			throw refused(filmTitle(link.name), faultOf(err, 'unreachable'));
 		}
-		return putOn(opened.bytes, null, opened);
+		const feed =
+			opened.kind === 'playlist' ? hlsFeed(opened, link.name) : fileFeed(opened.bytes, true);
+		return putOn(feed, null, opened);
 	};
 
 	return {
