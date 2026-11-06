@@ -1,87 +1,51 @@
 /**
- * A film behind a link, read by the host's own browser: one file, asked for in
- * the same byte ranges the host's disk would give, or a stream that is already
- * cut into pieces (an HLS playlist), asked for a piece at a time.
- *
- * The host relays. Guests never see the address and never fetch from it; they
- * ask the host for segments exactly as they do for a local file, so a link
- * that only the host can reach still plays for the whole room, and there is
- * one way media reaches a guest whatever it was cut from.
- *
- * There is no backend to hide behind, which decides what a link has to be:
- *
- *  - The server must allow cross-origin reads (CORS). A page cannot read a
- *    response the server did not share with it, and with no proxy there is no
- *    way around a server that will not.
- *  - A single file's server must honour Range. The origin reads a film in
- *    pieces, on demand, for hours; a server that only sends the whole file
- *    would have the host download all of it for every piece. A playlist's
- *    pieces are files of their own, and are asked for whole unless the playlist
- *    itself addresses them as ranges of one.
- *
- * Which of the two a link is, is the server's to say and not the address's: a
- * playlist need not end in .m3u8, so the first answer is read far enough to
- * tell (`openRemote`). What a playlist means is hls.ts's business; here it is
- * text, and a way to fetch the addresses it names.
- *
- * Neither failure is silent. Every way a link can fail leaves here as a
- * `Fault` naming the cause, both when the film is first put on and when the
- * link stops answering in the middle of it.
+ * A film behind a link, read by the host's browser and relayed: one file in
+ * HTTP Range reads, or an HLS playlist and the addresses it names. The server
+ * must allow CORS, and a single file's server must honour Range. Every failure
+ * leaves here as a `Fault`.
  */
 
 import { FaultError, type Fault } from '$lib/protocol/control';
 import type { ByteSource } from './bytes';
 
-/** A link the page is able to try, and what to call the film behind it. */
 export type Link = {
 	readonly url: string;
-	/** The last piece of the path, which is the nearest thing a link has to a filename. */
+	/** The film's display name, taken from the path. */
 	readonly name: string;
 };
 
-/** Bytes `[start, end)` of whatever an address serves. */
+/** Bytes `[start, end)`. */
 export type ByteRange = { readonly start: number; readonly end: number };
 
 type Remote = {
 	/**
 	 * `cb` fires with a fault when a read has failed for good (retries spent),
-	 * and with null once the link is answering again. One listener: the room
-	 * that put this film on.
-	 *
-	 * The null does not wait for somebody to ask for a segment. A player that
-	 * was refused its segments stops asking, so a link left to be rediscovered
-	 * by the next read would stay dead for as long as everyone had given up on
-	 * it. While it is failing, the address that failed is asked for one byte on
-	 * a timer, and that is what notices it mend.
+	 * and with null once the link answers again. One listener. While the link
+	 * is failing, the failed address is polled on a timer, because a player
+	 * that was refused its segments stops asking.
 	 */
 	onHealth(cb: (fault: Fault | null) => void): void;
-	/** Abort whatever is in flight. Reads after this reject. */
+	/** Aborts whatever is in flight. Reads after this reject. */
 	close(): void;
 };
 
-/** The link is one file, readable in ranges. */
 export type RemoteFile = Remote & { readonly kind: 'file'; readonly bytes: ByteSource };
 
-/** The link is a playlist: text that names the addresses the film is kept at. */
 export type RemotePlaylist = Remote & {
 	readonly kind: 'playlist';
-	/**
-	 * Where the playlist was served from once any redirect had been followed,
-	 * which is what the addresses inside it are relative to.
-	 */
+	/** The playlist's address after redirects; the addresses inside it are relative to this. */
 	readonly url: string;
 	readonly text: string;
 	/**
-	 * The bytes at another address the stream names: all of them, or a range.
-	 * Retried, timed out and accounted for exactly as a file's reads are, and a
-	 * failure here is the link failing as far as the room is concerned.
+	 * The bytes at another address the stream names, whole or a range. Retried
+	 * and timed out like a file's reads; a failure here reports through `onHealth`.
 	 */
 	get(url: string, range?: ByteRange): Promise<ArrayBuffer>;
 };
 
 export type RemoteSource = RemoteFile | RemotePlaylist;
 
-/** `fetch`, as much of it as this module uses, so a test can stand in for the network. */
+/** The part of `fetch` this module uses, so a test can stand in for the network. */
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export type RemoteOptions = {
@@ -90,63 +54,44 @@ export type RemoteOptions = {
 	retryDelaysMs?: readonly number[];
 	/** How long a request may go without headers or without another chunk. */
 	stallMs?: number;
-	/** The first wait before asking a link that has failed whether it is back. */
+	/** The first wait before polling a failed link. */
 	recheckMs?: number;
 };
 
-/**
- * Two retries, the second after long enough for a connection to be re-made.
- * A read that fails three times in under two seconds is not a blip, and the
- * guest waiting on it has its own deadline to meet.
- */
+/** Two retries, the second after long enough for a connection to be re-made. */
 const RETRY_DELAYS_MS: readonly number[] = [300, 1200];
 
 /**
- * A stalled request must end: reads run one at a time behind the origin's
- * mutex, so one that never settles would stop every segment behind it.
+ * Reads run one at a time behind the origin's mutex, so a request that never
+ * settles would block every segment behind it.
  */
 const STALL_MS = 15_000;
 
-/**
- * How soon a link that has failed is asked whether it is back, and the longest
- * it is left between askings. It doubles from the first to the second: a blip
- * is over in seconds, and a link that has expired is never coming back and
- * should not be knocked on every five seconds for the rest of the evening.
- */
+/** How soon a failed link is polled, and the cap the interval doubles up to. */
 const RECHECK_MS = 5_000;
 const RECHECK_MAX_MS = 30_000;
 
-/** The CORS-or-nothing check is a courtesy, and must not hold the answer up for long. */
+/** Cap on the no-cors probe in `diagnose`. */
 const DIAGNOSE_MS = 8_000;
 
 const DOWNLOAD_REMEDY = 'Download the video and pick the file instead.';
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/** A DASH manifest by its extension: the one stream answerable without a request. */
+/** DASH is refused by extension, without a request. */
 const DASH_EXT = /\.mpd$/i;
 
-/** An HLS playlist by its extension, which is only a hint: see `openRemote`. */
+/** Only a hint: a playlist need not end in .m3u8, see `openRemote`. */
 const HLS_EXT = /\.m3u8?$/i;
 
-/**
- * Path segments that say how a stream is laid out and nothing about what it
- * is. A playlist is nearly always called one of these, so the film is named
- * after the nearest segment above it that is not.
- */
+/** Path segments that describe a stream's layout, not the film; skipped when naming it. */
 const GENERIC_SEGMENT =
 	/^(master|playlist|index|manifest|main|stream|video|media|chunklist|prog_index|hls|vod|\d+)$/i;
 
-/**
- * The most a playlist may weigh. Ten hours in two-second pieces is about a
- * megabyte; something past this is a file that calls itself a playlist.
- */
+/** Ten hours in two-second pieces is about a megabyte. */
 const PLAYLIST_MAX_BYTES = 8 * 1024 * 1024;
 
-/**
- * The most one piece of a stream may weigh when it is asked for whole, since
- * there is no size to check it against first. A piece is seconds of film.
- */
+/** Cap on a piece fetched whole, where there is no size to check against first. */
 const PIECE_MAX_BYTES = 256 * 1024 * 1024;
 
 const PLAYLIST_MAGIC = '#EXTM3U';
@@ -167,7 +112,7 @@ function linkName(url: URL): string {
 	const last = segments.pop();
 	if (!last) return url.hostname;
 	if (!HLS_EXT.test(last)) return decoded(last);
-	// "master.m3u8" is what the file is called and not what the film is.
+	// A playlist's own name is generic: use the nearest path segment that is not.
 	for (const name of [last.replace(HLS_EXT, ''), ...segments.reverse()]) {
 		if (!GENERIC_SEGMENT.test(name)) return decoded(name);
 	}
@@ -175,18 +120,15 @@ function linkName(url: URL): string {
 }
 
 /**
- * Turns what the host pasted into a link worth trying, or says why it is not
- * one. Everything here is answered without a request: a refusal the picker can
- * make on its own, before the room is told anything.
- *
- * `pageProtocol` is the page's own (`location.protocol`), because whether an
- * http link can be read depends on what is asking.
+ * Turns pasted text into a link, or throws a `FaultError` saying why it is not
+ * one. Makes no request. `pageProtocol` is `location.protocol`: a secure page
+ * cannot read a plain http address.
  */
 export function parseLink(text: string, pageProtocol: string): Link {
 	const raw = text.trim();
 	if (!raw) throw linkFault('Paste the address of a video file first.');
 
-	// "example.com/film.mp4" is a link to the person who typed it.
+	// Accept a bare "example.com/film.mp4".
 	const spelled = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
 	let url: URL;
 	try {
@@ -221,16 +163,16 @@ export function parseLink(text: string, pageProtocol: string): Link {
 		});
 	}
 
-	// A fragment is never sent, so it is not part of what is being asked for.
+	// A fragment is never sent to the server.
 	url.hash = '';
 	return { url: url.href, name: linkName(url) };
 }
 
-/** Why one attempt failed, and whether trying again could change the answer. */
+/** Why one attempt failed, and whether a retry could change the answer. */
 class ReadFailure extends Error {
 	readonly fault: Fault;
 	readonly retry: boolean;
-	/** The request itself threw: no response at all, which is also what a CORS refusal looks like. */
+	/** The request threw with no response, which is also what a CORS refusal looks like. */
 	readonly noResponse: boolean;
 	constructor(fault: Fault, retry: boolean, noResponse = false) {
 		super(fault.detail);
@@ -287,7 +229,7 @@ const webPage: Fault = {
 	remedy: 'It has to be the address of the video file itself, which usually ends in .mp4.'
 };
 
-/** An error status, said as what it means for the person holding the link. */
+/** Maps an error status to a fault. Only 5xx, 429 and 408 are worth a retry. */
 function statusFailure(status: number, host: string): ReadFailure {
 	const fresh = 'Get a fresh link, or download the video and pick the file instead.';
 	if (status === 401 || status === 403) {
@@ -334,11 +276,9 @@ function statusFailure(status: number, host: string): ReadFailure {
 }
 
 /**
- * The file's whole size, off the answer to `bytes=0-`.
- *
- * Content-Range states it outright but is not a header a cross-origin page may
- * read unless the server exposes it, and most do not. Content-Length always
- * is, and for a range that runs from zero to the end it is the same number.
+ * The file's size from the answer to `bytes=0-`. Content-Range is unreadable
+ * cross-origin unless the server exposes it; Content-Length is always
+ * readable, and for a range from zero to the end it is the same number.
  */
 function totalSize(res: Response): number | null {
 	const total = /\/(\d+)\s*$/.exec(res.headers.get('content-range') ?? '')?.[1];
@@ -361,7 +301,7 @@ const hostOf = (url: string): string => {
 const isWebPage = (res: Response): boolean =>
 	(res.headers.get('content-type') ?? '').toLowerCase().startsWith('text/html');
 
-/** A response body a chunk at a time, null at its end, whether or not it can be streamed. */
+/** The next chunk of a response body, or null at its end. */
 type Pull = () => Promise<Uint8Array | null>;
 
 function pullOf(res: Response, touch: () => void): Pull {
@@ -392,25 +332,22 @@ function joined(chunks: Uint8Array[], length: number): Uint8Array<ArrayBuffer> {
 	return out;
 }
 
-/** Whether these bytes open an HLS playlist, allowing for the byte-order mark some servers add. */
+/** Whether these bytes open an HLS playlist, allowing for a UTF-8 byte-order mark. */
 function opensPlaylist(head: Uint8Array): boolean {
 	const at = head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf ? 3 : 0;
 	return new TextDecoder().decode(head.subarray(at, at + PLAYLIST_MAGIC.length)) === PLAYLIST_MAGIC;
 }
 
-/** What the first answer showed the link to be. */
 type Opened = { kind: 'file'; size: number } | { kind: 'playlist'; url: string; text: string };
 
 /**
- * Opens `link` for reading, or rejects with a `FaultError` saying why it
- * cannot be: not reachable, not shared with other sites, not a file, or not
- * served in ranges.
+ * Opens `link`, or rejects with a `FaultError`: unreachable, blocked by CORS,
+ * a web page, or not served in ranges.
  *
- * One request decides what the link is. It is read as far as its first few
- * bytes: a playlist announces itself there, whatever its address ends in and
- * whatever type the server gave it, and is then read to its end. Anything else
- * is a file, whose body is abandoned - what the request had to answer for a
- * file is whether this server can do what the origin will ask of it.
+ * One `bytes=0-` request decides what the link is. A body that opens with
+ * `#EXTM3U`, or is typed as mpegurl, is a playlist and is read to its end,
+ * whatever the address ends in. Anything else is a file: the status and size
+ * are checked and the body is abandoned.
  */
 export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<RemoteSource> {
 	const fetchFn: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
@@ -424,15 +361,14 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 	let onHealth: ((fault: Fault | null) => void) | null = null;
 
 	let recheck: ReturnType<typeof setTimeout> | undefined;
-	/** Which run of rechecks is current, so one a newer report superseded does nothing. */
+	// Bumped on every report, so a recheck that a newer report superseded does nothing.
 	let recheckRun = 0;
-	/** The read that last failed for good: what the recheck asks for, and how. */
+	// The read that last failed for good: what the recheck asks for, and how.
 	let failed = { url: link.url, ranged: true };
 
 	const report = (fault: Fault | null) => {
 		if (closed || (fault === null && health === null)) return;
-		// Every segment asked of a dead link fails the same way. That is one
-		// piece of news, not one per segment.
+		// Every segment asked of a dead link fails the same way: report it once.
 		if (fault && health && fault.code === health.code && fault.detail === health.detail) return;
 		health = fault;
 		clearTimeout(recheck);
@@ -441,12 +377,9 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 		onHealth?.(fault);
 	};
 
-	/**
-	 * One request, for a range or (with `range` null) for everything. `use`
-	 * gets the response and a `touch` to call as the body arrives; going
-	 * `stallMs` without either aborts the request. Every way this can fail
-	 * leaves as a `ReadFailure`, except a close.
-	 */
+	// One request, for a range or (with `range` null) for everything. `use` gets
+	// the response and a `touch` to call as the body arrives; `stallMs` without
+	// either aborts the request. Fails with a `ReadFailure`, except after close.
 	const attempt = async <T>(
 		url: string,
 		range: string | null,
@@ -488,14 +421,9 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 		}
 	};
 
-	/**
-	 * A failed request says nothing about why: a server that is down and a
-	 * server that will not share look identical to a page, by design. A
-	 * `no-cors` request is the one way to tell them apart, because it is
-	 * allowed to succeed without the server's permission (and to learn nothing
-	 * but that). If it gets an answer, the server is there and the refusal was
-	 * CORS.
-	 */
+	// A failed fetch looks the same whether the server is down or refused CORS.
+	// A `no-cors` request succeeds without the server's permission, so an answer
+	// to it means the server is there and the refusal was CORS.
 	const diagnose = async (url: string): Promise<Fault> => {
 		const host = hostOf(url);
 		const ctl = new AbortController();
@@ -515,8 +443,8 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 		recheck = setTimeout(async () => {
 			const { url, ranged } = failed;
 			try {
-				// One byte either way. A server that sends its pieces whole may ignore
-				// the range and start on all of it, which ends with the request.
+				// A server that ignores the range starts on the whole body, which
+				// attempt() aborts when the callback returns.
 				await attempt(url, 'bytes=0-0', async (res) => {
 					if (res.status >= 400 || isWebPage(res) || (ranged && res.status !== 206)) {
 						throw statusFailure(res.status, hostOf(url));
@@ -549,7 +477,7 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 				}
 				return chunk !== null;
 			};
-			// Enough to see the magic past a byte-order mark; one chunk, in practice.
+			// Enough to see the magic past a byte-order mark.
 			while (got < PLAYLIST_MAGIC.length + 3 && (await more()));
 
 			const named = (res.headers.get('content-type') ?? '').toLowerCase().includes('mpegurl');
@@ -567,7 +495,7 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 				};
 			}
 
-			// 200 is the whole file: the server read the Range header and ignored it.
+			// 200 means the server ignored the Range header.
 			if (res.status !== 206) throw new ReadFailure(wholeFileOnly(host), false);
 			const total = totalSize(res);
 			if (total === null) throw new ReadFailure(sizeUnknown(host), false);
@@ -578,7 +506,6 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 		throw new FaultError(err.noResponse ? await diagnose(link.url) : err.fault);
 	}
 
-	/** A body that must be exactly `expected` bytes: all of a range, or a reason. */
 	const exact = async (
 		res: Response,
 		expected: number,
@@ -605,7 +532,6 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 		return out.buffer;
 	};
 
-	/** A body of whatever length the server gives it, up to what a piece of a stream can be. */
 	const whole = async (res: Response, touch: () => void, from: string): Promise<ArrayBuffer> => {
 		const pull = pullOf(res, touch);
 		const chunks: Uint8Array[] = [];
@@ -630,18 +556,16 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 					range ? `bytes=${range.start}-${range.end - 1}` : null,
 					async (res, touch) => {
 						if (res.status >= 400) throw statusFailure(res.status, from);
-						// What an expired link often turns into: a login page, served
-						// with a 200, which would otherwise go to a decoder as video.
+						// An expired link often answers 200 with a login page.
 						if (isWebPage(res)) throw new ReadFailure(pageInstead(from), false);
 						if (!range) return whole(res, touch, from);
 						if (res.status !== 206) throw new ReadFailure(wholeFileOnly(from), false);
 						return exact(res, range.end - range.start, touch, from);
 					}
 				);
-				// Only the address that failed can say the link has mended. A stream
-				// is many addresses, and one missing piece is still missing however
-				// well its neighbours are served; taking their word for it would
-				// withdraw the fault and raise it again for as long as anyone asked.
+				// Only the address that failed can clear the fault. A stream is many
+				// addresses, and one missing piece stays missing however well the
+				// others are served.
 				if (health === null || url === failed.url) report(null);
 				return buf;
 			} catch (err) {
@@ -651,13 +575,10 @@ export async function openRemote(link: Link, opts: RemoteOptions = {}): Promise<
 				await pause(delays[tries]);
 			}
 		}
-		// A request that got no answer at all may have been refused rather than
-		// lost: a stream's pieces can live somewhere that does not share with
-		// other sites even though its playlist does. Worth a request to tell
-		// apart while the film is still being put on, which is when it decides
-		// what the host is told to do about it. Once the film is on (somebody
-		// is listening for its health) these addresses have been sharing all
-		// along, and silence means the server has gone.
+		// No answer at all may be a CORS refusal: a stream's pieces can live on a
+		// server that does not share even though the playlist's does. Probed only
+		// while the film is being put on (no health listener yet). After that the
+		// addresses have been readable, so silence means the server has gone.
 		const fault = failure.noResponse && onHealth === null ? await diagnose(url) : failure.fault;
 		failed = { url, ranged: range !== undefined };
 		report(fault);

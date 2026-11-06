@@ -1,10 +1,6 @@
 /**
- * Binary framing for the `data` channel (PLAN.md 7, Phase 1).
- *
- * SCTP preserves message boundaries, so there is no length prefix: one send is
- * one frame. The header identifies which request a chunk belongs to and where
- * it sits in the sequence, so the receiver can reassemble without any
- * ordering assumptions beyond SCTP's own.
+ * Binary framing for the `data` channel. SCTP preserves message boundaries, so
+ * one send is one frame and there is no length prefix.
  *
  *   [u8  msgType]
  *   [u32 requestId]
@@ -15,37 +11,20 @@
 
 export const HEADER_BYTES = 13;
 
-/**
- * 64KB. Chrome tolerates 256KB but 64KB is the interop-safe number across
- * browsers and it paces better through the SCTP buffer (PLAN.md 7, Phase 1).
- */
+/** 64KB is the interop-safe message size across browsers; Chrome alone tolerates 256KB. */
 export const CHUNK_BYTES = 64 * 1024;
 
 /**
- * Ceiling on a single reassembled payload, and therefore on `totalChunks`.
- *
- * `totalChunks` is a u32 read straight off the wire, so without a cap a corrupt
- * or hostile frame claiming 4e9 chunks would have us allocate an array with
- * four billion slots before a single byte of payload arrives. 64MB is far
- * above any real segment (a 4s CMAF segment at native quality is single-digit
- * MB; a 4K Blu-ray remux's is ~25MB) and far below anything that threatens the
- * memory budget.
+ * Ceiling on one reassembled payload, and therefore on `totalChunks`, a u32 off
+ * the wire that sizes an allocation. Far above any real segment (~25MB at most).
  */
 export const MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_CHUNKS = Math.ceil(MAX_PAYLOAD_BYTES / CHUNK_BYTES);
 
 /**
- * How many requests one link may have in partial reassembly at once, and how
- * many bytes they may hold between them.
- *
- * Admission (see `attachChannels`) already refuses frames for requests nobody
- * on this side asked for, so these bound what an *asked-for* transfer can
- * cost: a peer answering a real request could still send chunk 0 of a 2-chunk
- * reply and stop, forever, under every reqId we ever hand it. A legitimate
- * requester has at most a handful in flight (Shaka's parallelism plus one
- * prefetch), so the caps are generous for the honest case and small against
- * the budget. Past either, the oldest partial is dropped; its requester's own
- * deadline turns that into a retry.
+ * Per-link caps on partial reassembly. Frames are only admitted for requests
+ * this side made (`attachChannels`), so these bound a peer that starts replies
+ * and never finishes them. Past either cap the oldest partial is dropped.
  */
 export const MAX_PENDING_REQUESTS = 32;
 export const MAX_PENDING_BYTES = 2 * MAX_PAYLOAD_BYTES;
@@ -113,15 +92,9 @@ type Partial = {
 };
 
 /**
- * Reassembles chunked frames per requestId. The caller is responsible for
- * dropping requests it no longer wants (`cancel`), otherwise a peer that
- * stops mid-transfer would leak its partial buffers - and for the caller
- * forgetting, the caps above are the backstop.
- *
- * Every check here is against a frame a remote peer composed. A frame that
- * disagrees with itself or with the entry it joins throws, and the caller
- * drops the whole request: a transfer whose chunks do not add up cannot be
- * made to, and keeping its partial around is what the caps exist to prevent.
+ * Reassembles chunked frames per requestId. Frames are peer input: one that
+ * disagrees with itself or with the entry it joins throws. Callers `cancel`
+ * requests they no longer want; the caps above are the backstop.
  */
 export class Reassembler {
 	#pending = new Map<number, Partial>();
@@ -145,8 +118,7 @@ export class Reassembler {
 		if (chunkIndex >= totalChunks) {
 			throw new Error(`wire: chunk ${chunkIndex} out of range for ${totalChunks} total`);
 		}
-		// The sender cuts at CHUNK_BYTES, so a bigger chunk is not ours. Without
-		// this the chunk-count cap bounds nothing: one chunk may be any size.
+		// Without this the chunk-count cap bounds nothing.
 		if (payload.byteLength > CHUNK_BYTES) {
 			this.cancel(requestId);
 			throw new Error(`wire: chunk of ${payload.byteLength} bytes exceeds ${CHUNK_BYTES}`);
@@ -154,8 +126,7 @@ export class Reassembler {
 
 		if (totalChunks === 1) {
 			this.cancel(requestId);
-			// Copy: the payload is a view onto the received buffer, which we do
-			// not want to retain beyond this call.
+			// Copy: the payload is a view onto the received buffer.
 			return new Uint8Array(payload);
 		}
 
@@ -165,9 +136,6 @@ export class Reassembler {
 			entry = { chunks: new Array(totalChunks), total: totalChunks, got: 0, bytes: 0 };
 			this.#pending.set(requestId, entry);
 		} else if (entry.total !== totalChunks) {
-			// A frame that disagrees with the first about how many are coming
-			// cannot be fitted into the same transfer. Drop the lot rather than
-			// leave an entry that can never complete.
 			this.cancel(requestId);
 			throw new Error(
 				`wire: request ${requestId} changed from ${entry.total} to ${totalChunks} chunks`
@@ -193,11 +161,7 @@ export class Reassembler {
 		return out;
 	}
 
-	/**
-	 * Evicts oldest-first until both caps hold, sparing `keep` (the request a
-	 * frame is being added to right now, which is the newest and the one most
-	 * likely to complete).
-	 */
+	/** Evicts oldest-first until both caps hold, sparing `keep`. */
 	#makeRoom(keep?: number): void {
 		for (const [id] of this.#pending) {
 			if (this.#pending.size < this.#maxRequests && this.#bytes <= this.#maxBytes) return;
@@ -218,12 +182,10 @@ export class Reassembler {
 		this.#bytes = 0;
 	}
 
-	/** Requests in partial reassembly. */
 	get pendingCount(): number {
 		return this.#pending.size;
 	}
 
-	/** Bytes currently held in partial reassembly, for the stats overlay. */
 	get pendingBytes(): number {
 		return this.#bytes;
 	}

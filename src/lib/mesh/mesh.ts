@@ -1,32 +1,10 @@
 /**
- * Mesh distribution (PLAN.md 7, Phase 5).
+ * A guest holding a segment can answer for it, so the host's uplink is not the
+ * only transport. A `SegmentFetcher` wrapping another, below the Shaka scheme.
  *
- * The host's uplink, not the code, is the binding constraint on room size:
- * 1080p at ~8 Mbps times three guests is 24 Mbps of sustained upload, more than
- * most home connections have. The protocol is already pull-based and
- * content-addressed, so a guest holding a segment can answer for it and the
- * host's uplink stops being the only transport in the system.
- *
- * This slots in BELOW the Shaka scheme handler: it is a `SegmentFetcher` that
- * wraps another `SegmentFetcher`. Shaka keeps asking for URIs and neither knows
- * nor cares which peer answered.
- *
- * The invariant everything here is subordinate to: THE HOST IS AUTHORITATIVE AND
- * ALWAYS AVAILABLE. Any segment is always fetchable from the host, so every peer
- * path ends in a fall back to `fetchFromHost` on timeout, error, or garbage. The
- * mesh is an optimization and it may never be the reason a segment does not
- * arrive. Anything here that cannot be made reliable is instead made harmless.
- *
- * A guest serving a segment to another guest is the same code path as the host
- * serving one: `sendControl(segReq)` out, `onSegment` back, with the framing and
- * backpressure of rtc/channel.ts underneath. There is no second protocol here,
- * and there is no guest-to-guest traffic other than this exchange.
- *
- * The parts: cache.ts is what a guest holds, tracker.ts is the host's record of
- * who holds what, peers.ts is a guest's choice of whom to ask, prefetch.ts is
- * the fetch-diversity scavenger that makes the caches worth asking. This file
- * is the transport between them: requests out, replies in, and the one fetch
- * that tries a peer and always ends at the host.
+ * The host is always the fallback: every peer path ends in `fetchFromHost` on
+ * timeout, error or garbage. Guests serve each other with the same `segReq` /
+ * SegData exchange the host uses.
  */
 
 import type { SegmentFetcher } from '$lib/media/shaka/scheme';
@@ -52,7 +30,7 @@ export {
 } from '$lib/mesh/peers';
 export { PREFETCH_DEPTH, PREFETCH_MARGIN, PREFETCH_QUIET_MS } from '$lib/mesh/prefetch';
 
-/** PLAN.md 7, Phase 5: batch announcements, do not spam per segment. */
+/** At most one `have` per interval, not one per segment. */
 export const ANNOUNCE_MIN_MS = 1000;
 
 /** Segments ahead of the current request to ask the tracker about, in one query. */
@@ -69,10 +47,8 @@ export const PEER_DEADLINE_MS = 15_000;
 const WATCHDOG_MS = 500;
 
 /**
- * Mesh reqIds live in the top half of the u32 space (the wire header carries a
- * u32) so they cannot collide with the reqIds the room's own host fetcher mints
- * from zero. Both ride the same channel on a guest-to-guest link, and a receiver
- * that keys pending requests by reqId alone would otherwise cross them.
+ * Mesh reqIds take the top half of the u32 space so they cannot collide with
+ * the ones the room's own host fetcher mints from zero.
  */
 const REQ_BASE = 0x8000_0000;
 const REQ_MAX = 0xffff_ffff;
@@ -80,28 +56,24 @@ const REQ_MAX = 0xffff_ffff;
 export type MeshStats = {
 	cacheBytes: number;
 	cacheKeys: number;
-	/** Bytes that came from peers rather than costing the host's uplink. */
 	fromPeers: number;
 	fromHost: number;
-	/** Bytes we served to peers, and to whom. */
 	uploaded: number;
 	uploadedTo: Record<string, number>;
-	/** Peer fetches that fell back to the host. Non-zero is normal; growing is not. */
+	/** Peer fetches that fell back to the host. */
 	fallbacks: number;
-	/** Bytes pulled ahead of need by the fetch-diversity prefetcher. */
 	prefetched: number;
 };
 
 export type MeshOptions = {
 	network: PeerNetwork;
-	/** null when we ARE the host: there is no upstream, we are it. */
+	/** null when we are the host. */
 	hostPeerId: string | null;
 	fetchFromHost: SegmentFetcher;
 	/**
-	 * The film this mesh carries (`Ready.film`). Stamped on every request and
-	 * announcement, and checked on every one received: a segment key is only
-	 * content-addressing within one film. A guest builds a mesh per film; the
-	 * host's one mesh is re-pointed with `setFilm`.
+	 * `Ready.film`. Stamped on every request and announcement and checked on
+	 * every one received, since a segment key only identifies bytes within one
+	 * film. A guest builds a mesh per film; the host re-points its one mesh.
 	 */
 	film: string;
 	cacheBytes?: number;
@@ -110,7 +82,7 @@ export type MeshOptions = {
 export type Mesh = {
 	/** The SegmentFetcher the shaka scheme uses. Peer first, host always. */
 	fetch: SegmentFetcher;
-	/** Answer another guest from our cache. null means "ask the host" - including for a film that is not ours. */
+	/** Answers another guest from our cache. null means "ask the host", as does a film that is not ours. */
 	serve(
 		peerId: string,
 		film: string,
@@ -120,32 +92,16 @@ export type Mesh = {
 	): Uint8Array | null;
 	/** Publish what we hold to the tracker. Coalesced to at most one send per second. */
 	announce(): void;
-	/**
-	 * The host's `meshPlan`: prefetch the segments where `segIdx % of === slot`,
-	 * covering every rung in `rungs` (what the room is playing right now) plus
-	 * rep 0. Guest-side only. Idempotent, and safe to apply late or never -
-	 * without a plan the mesh is exactly the reactive Phase 5 mesh it always
-	 * was.
-	 */
+	/** The host's `meshPlan`, for the prefetcher. Guest-side only; the mesh works without one. */
 	setPlan(slot: number, of: number, rungs: number[]): void;
-	/**
-	 * Heartbeat from the guest's status tick. The prefetcher's gate opens on
-	 * elapsed quiet (PREFETCH_QUIET_MS) rather than on an event, so something
-	 * has to look again once the link goes idle; this is that look, on an
-	 * interval the guest already runs.
-	 */
+	/** Called from the guest's status tick so the prefetcher re-checks its idle gate. */
 	tick(): void;
-	/** The film's length, in time and in segments, so the prefetcher stops at the last one. */
 	noteDuration(durationSec: number, segments?: number | null): void;
 	/** Host-side tracker bookkeeping: `keys` is peerId's complete cache, not a delta. */
 	handleHave(peerId: string, film: string, keys: string[]): void;
 	/** Host-side tracker answer. Only peers that are still connected. */
 	sources(film: string, keys: string[]): Record<string, string[]>;
-	/**
-	 * Host-side: a new film is on. The tracker forgets every claim, since all of
-	 * them name the old film's bytes under keys the new film reuses, and from
-	 * here only announcements and queries stamped with `film` are honoured.
-	 */
+	/** Host-side. The tracker forgets every claim made about the old film. */
 	setFilm(film: string): void;
 	readonly stats: MeshStats;
 	close(): void;
@@ -154,7 +110,7 @@ export type Mesh = {
 type PeerReq = {
 	peerId: string;
 	deadline: number;
-	/** Link-level received bytes at the last observed progress, for the stall check. */
+	/** The link's bytesRecv at the last observed progress. */
 	lastBytes: number;
 	lastProgressAt: number;
 	settle(err: Error | null, bytes?: Uint8Array): void;
@@ -164,11 +120,7 @@ function abortError(): DOMException {
 	return new DOMException('mesh: peer fetch aborted', 'AbortError');
 }
 
-/**
- * The peer answered `segErr`: it announced this segment and has since evicted
- * it. That is a stale tracker entry, not a peer that misbehaved, and the two
- * deserve different responses -- forget the claim, keep the peer.
- */
+/** The peer answered `segErr`: it evicted the segment. The claim is dropped, the peer not penalised. */
 class PeerMiss extends Error {}
 
 export function createMesh(opts: MeshOptions): Mesh {
@@ -217,17 +169,7 @@ export function createMesh(opts: MeshOptions): Mesh {
 
 	// ---- announce (guest -> tracker) ----------------------------------------
 
-	/**
-	 * `keys` is a SNAPSHOT of what is cached, not a delta.
-	 *
-	 * PLAN.md 7, Phase 5 requires that eviction retract: announcing a segment we
-	 * have since dropped sends a peer on a round trip that ends in segErr, and the
-	 * `have` message carries no way to say "no longer". A snapshot retracts by
-	 * omission, is idempotent in the same way `state` is, and costs nothing to
-	 * send because MESH_CACHE_KEYS bounds it at a few KB. The tracker replaces the
-	 * peer's set wholesale, so it cannot drift from the truth by more than the
-	 * announce interval.
-	 */
+	/** Sends the whole key set, not a delta, so an eviction retracts by omission. */
 	function flushAnnounce(): void {
 		announceTimer = null;
 		if (closed || isHost) return;
@@ -239,8 +181,7 @@ export function createMesh(opts: MeshOptions): Mesh {
 
 		const link = network.get(hostPeerId);
 		if (!link) {
-			// The tracker is not reachable yet. Retry rather than mark this set as
-			// announced: lastAnnounceAt just moved, so this cannot spin.
+			// No link to the tracker yet. lastAnnounceAt just moved, so the retry waits.
 			scheduleAnnounce();
 			return;
 		}
@@ -262,7 +203,7 @@ export function createMesh(opts: MeshOptions): Mesh {
 		return n;
 	}
 
-	/** The best peer for this key, or null for "ask the host". */
+	/** null means "ask the host". */
 	function pick(key: string): PeerLink | null {
 		const now = performance.now();
 		const peers = sourceTable.get(key, now);
@@ -273,18 +214,9 @@ export function createMesh(opts: MeshOptions): Mesh {
 	// ---- tracker queries (guest -> host) ------------------------------------
 
 	/**
-	 * Asks the tracker about this segment and the ones just after it.
-	 *
-	 * ORDER IS BY PROXIMITY TO THE PLAYHEAD, NOT RAREST-FIRST. Playback is linear:
-	 * the next segment is the next question, and a segment behind the playhead is
-	 * worth nothing however rare it is. Rarest-first is a torrent optimization for
-	 * a swarm that can consume blocks in any order and assemble them at the end,
-	 * which a video player cannot do. Nobody should "fix" this later.
-	 *
-	 * Shaka issues its requests in playback order, so that order is already ours;
-	 * the lookahead exists only to keep the tracker round trip off the critical
-	 * path, so the *next* fetch has an answer before it needs one. Fire and
-	 * forget: no answer means no mesh for these segments, and the host has them.
+	 * Asks the tracker about this segment and the ones just after it, so the next
+	 * fetch has an answer before it needs one. Nearest-first, not rarest-first:
+	 * playback is linear. Fire and forget; unanswered keys come from the host.
 	 */
 	function refreshSources(repId: number, track: Track, segIdx: number): void {
 		if (closed || isHost) return;
@@ -311,7 +243,7 @@ export function createMesh(opts: MeshOptions): Mesh {
 		link.channels.sendControl({ t: 'sourcesReq', reqId, film, keys: want });
 	}
 
-	/** `sources` is whatever arrived on the wire: decodeControl types it, it does not check it. */
+	/** `sources` is peer input: decodeControl types it, it does not check it. */
 	function onSourcesRes(reqId: number, sources: unknown): void {
 		const pending = pendingSources.get(reqId);
 		if (!pending) return;
@@ -326,10 +258,7 @@ export function createMesh(opts: MeshOptions): Mesh {
 		for (const key of pending.keys) {
 			asking.delete(key);
 			const peers = answer[key];
-			// Every requested key gets an entry, including the empty answer: "nobody
-			// has this" is information, and it is what keeps us from re-asking on
-			// every fetch -- though an empty entry earns only the short TTL (see
-			// peers.ts), because the prefetcher makes it false on purpose, soon.
+			// An empty answer is remembered too, so we do not re-ask on every fetch.
 			sourceTable.remember(
 				key,
 				Array.isArray(peers) ? peers.filter((p): p is string => typeof p === 'string') : [],
@@ -353,14 +282,9 @@ export function createMesh(opts: MeshOptions): Mesh {
 	}
 
 	/**
-	 * Liveness by observed progress rather than a flat deadline. A segment is
-	 * megabytes and peers are asymmetric, so one timeout is either short enough to
-	 * abandon a slow peer that is working or long enough to wait on a dead one.
-	 * `bytesRecv` on the link is the honest signal for "still sending".
-	 *
-	 * Reading it per link rather than per request is deliberate: the peer answers
-	 * our requests in order over one ordered channel, so progress on any of them
-	 * is proof that the ones behind it are queued and not lost.
+	 * Liveness is progress on the link's `bytesRecv`, not a flat deadline. Per
+	 * link rather than per request: a peer answers in order over one ordered
+	 * channel, so progress on any request means the rest are queued, not lost.
 	 */
 	function sweep(): void {
 		const now = performance.now();
@@ -408,14 +332,10 @@ export function createMesh(opts: MeshOptions): Mesh {
 				lastBytes: link.channels.stats.bytesRecv,
 				lastProgressAt: now,
 				settle(err, bytes) {
-					// The delete is the idempotence: whichever of the reply, the sweep,
-					// the abort, or a close gets here first is the one that settles.
+					// First of the reply, the sweep, the abort or a close wins.
 					if (!pendingSeg.delete(reqId)) return;
 					signal.removeEventListener('abort', onAbort);
 					if (err) {
-						// Tell the peer to stop. An abandoned request keeps its uplink busy
-						// with bytes we will not use, and peer uplink is the resource this
-						// whole phase exists to spend well.
 						link.channels.sendControl({ t: 'segCancel', reqId });
 						link.channels.cancelInbound(reqId);
 						reject(err);
@@ -437,12 +357,7 @@ export function createMesh(opts: MeshOptions): Mesh {
 
 	// ---- link wiring --------------------------------------------------------
 
-	/**
-	 * We subscribe per link rather than per request and dispatch on reqId. The
-	 * room's own host fetcher subscribes to the same events; the peerId check is
-	 * what keeps its replies and ours apart even before REQ_BASE separates the id
-	 * spaces.
-	 */
+	/** The room's host fetcher listens to the same events; the peerId check keeps the replies apart. */
 	function wire(link: PeerLink): void {
 		if (unsubs.has(link.peerId)) return;
 		const offSeg = link.channels.onSegment((reqId, payload) => {
@@ -474,8 +389,6 @@ export function createMesh(opts: MeshOptions): Mesh {
 			if (req.peerId === peerId) req.settle(new Error(`mesh: peer ${peerId} left`));
 		}
 
-		// Tracker: a peer that left holds nothing, and answering with it would cost
-		// the asker a round trip to a peer that is not there.
 		tracker.forget(peerId);
 	}
 
@@ -485,11 +398,8 @@ export function createMesh(opts: MeshOptions): Mesh {
 	// ---- the fetcher --------------------------------------------------------
 
 	function admit(segIdx: number, key: string, bytes: Uint8Array): void {
-		// The host's origin has its own cache and a second copy is dead weight. A
-		// segment that arrives after close is not worth resurrecting the cache for.
 		if (isHost || closed) return;
-		// Init segments are never asked of a peer (see fetch), so announcing one
-		// only puts a key in every `have` that nobody will ever act on.
+		// Init segments are never asked of a peer, so there is no point announcing one.
 		if (segIdx === INIT_SEGMENT) return;
 		cache.put(key, bytes);
 	}
@@ -501,21 +411,18 @@ export function createMesh(opts: MeshOptions): Mesh {
 		signal: AbortSignal
 	): Promise<Uint8Array> {
 		if (closed) throw new Error('mesh: closed');
-		// We are the origin. There is no upstream and nothing to cache twice.
 		if (isHost) return opts.fetchFromHost(repId, track, segIdx, signal);
 
 		const key = segKey(repId, track, segIdx);
 		const hit = cache.get(key);
 		if (hit) return hit;
 
-		// Ride a prefetch already downloading these bytes rather than racing it.
-		// The prefetch's own accounting covers the transfer; scheme.ts still
-		// honours this caller's abort by racing the signal over us.
+		// Ride a prefetch already downloading these bytes. scheme.ts still honours
+		// this caller's abort by racing the signal over us.
 		const riding = prefetcher.inFlight(key);
 		if (riding) return riding;
 
-		// Init segments never enter the mesh: they are a couple of KB, they gate
-		// playback start, and the host is the fastest correct answer for them.
+		// Init segments always come from the host: they are tiny and gate playback start.
 		if (segIdx !== INIT_SEGMENT) {
 			refreshSources(repId, track, segIdx);
 			const link = pick(key);
@@ -538,14 +445,10 @@ export function createMesh(opts: MeshOptions): Mesh {
 					signal.throwIfAborted();
 					if (closed) throw err;
 					fallbacks++;
-					// A miss costs the peer this key; a timeout or a lie costs it our
-					// custom until it has served the backoff.
+					// A miss costs the peer this key; a timeout or a bad answer benches it.
 					if (err instanceof PeerMiss) sourceTable.drop(key, link.peerId);
 					else scores.penalise(link.peerId, performance.now());
-					// One peer, then the host. Walking the candidate list would stack a
-					// second timeout onto a segment the player is already waiting for,
-					// and the fall back has to be genuinely reliable rather than
-					// eventually reliable.
+					// One peer, then the host: a second peer could stack a second timeout.
 				}
 			}
 		}
@@ -557,10 +460,8 @@ export function createMesh(opts: MeshOptions): Mesh {
 	}
 
 	/**
-	 * The fetch the Shaka scheme actually gets: tells the prefetcher where the
-	 * player is and that the link is busy, then fetches. Only Shaka's own
-	 * requests move the prefetch window; the prefetcher itself calls plain
-	 * `fetch` above.
+	 * What the Shaka scheme calls. Tells the prefetcher where the player is and
+	 * that the link is busy; the prefetcher itself uses plain `fetch` above.
 	 */
 	function liveFetch(
 		repId: number,
@@ -625,8 +526,6 @@ export function createMesh(opts: MeshOptions): Mesh {
 
 		sources(forFilm: string, keys: string[]): Record<string, string[]> {
 			if (closed) return {};
-			// Connected peers only. A stale name here is a round trip the asker
-			// spends on nobody.
 			return tracker.sources(forFilm, keys, (id) => network.get(id) !== undefined);
 		},
 
@@ -652,8 +551,7 @@ export function createMesh(opts: MeshOptions): Mesh {
 		close(): void {
 			if (closed) return;
 			closed = true;
-			// Before anything else settles: an in-flight prefetch must reject as an
-			// abort, not fall back into a transport that is going away.
+			// First, so an in-flight prefetch rejects as an abort instead of falling back.
 			prefetcher.close();
 			offPeer();
 			offGone();
@@ -669,9 +567,7 @@ export function createMesh(opts: MeshOptions): Mesh {
 			pendingSources.clear();
 			asking.clear();
 
-			// Settling rather than dropping: an in-flight fetch() sees the rejection,
-			// finds `closed`, and rethrows instead of falling back into a transport
-			// that is also going away.
+			// Settle, not drop: an in-flight fetch() then finds `closed` and rethrows.
 			for (const req of [...pendingSeg.values()]) req.settle(new Error('mesh: closed'));
 			pendingSeg.clear();
 

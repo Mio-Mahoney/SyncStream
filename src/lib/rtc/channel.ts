@@ -1,24 +1,13 @@
 /**
- * The two data channels we run per peer (PLAN.md 7, Phase 1).
+ * The two data channels we run per peer:
  *
  *   control  id 100  ordered, reliable, JSON
  *   data     id 101  ordered, reliable, binary
  *
- * Both are `negotiated: true`, and that is not a style preference. trystero's
- * own peer implementation calls `pc.createDataChannel('data')` on the initiator
- * and keeps the responder's side via `pc.ondatachannel`. An in-band channel of
- * ours would fire that same handler on the remote and clobber trystero's
- * reference to its own channel, breaking the rendezvous we are riding on.
- * Negotiated channels never fire `ondatachannel`. They also need no
- * renegotiation: trystero's channel has already established the SCTP m-line, so
- * ours join the existing association.
- *
- * The ids are deliberately far from the low ones trystero's channel is
- * auto-assigned, so we cannot collide with it.
- *
- * Backpressure lives here, in `gate`. It is the fix for the OOM in PLAN.md 2:
- * without it the send loop queues the whole file into the SCTP buffer as fast
- * as JS can iterate, and the tab dies.
+ * Both are `negotiated: true`: trystero keeps its own channel through
+ * `pc.ondatachannel`, and an in-band channel of ours would fire that handler
+ * on the remote and replace trystero's reference. The ids are far from the low
+ * ones trystero's channel is auto-assigned.
  */
 
 import { type ControlMessage, decodeControl, encodeControl } from '$lib/protocol/control';
@@ -34,24 +23,11 @@ import {
 export const CONTROL_CHANNEL_ID = 100;
 export const DATA_CHANNEL_ID = 101;
 
-/** Stop feeding the SCTP buffer above this. */
 /**
- * A shared token bucket over every outbound segment byte, i.e. this process's
- * uplink. Null means unshaped, which is the only state a user ever sees.
- *
- * This exists because PLAN.md 8 is wrong about how to drive the
- * network-dependent acceptance criteria. It prescribes CDP
- * `Network.emulateNetworkConditions`, which does not touch WebRTC at all:
- * measured on this machine, a data channel capped at 1.5 Mbps still moved
- * 233 Mbps, versus 246 Mbps unshaped. CDP shapes the HTTP stack, not SCTP over
- * UDP.
- *
- * Shaping our own send path is the honest substitute, and it is closer to the
- * thing being modelled than CDP would have been anyway: PLAN.md 5's binding
- * constraint is the host's uplink, and this is exactly that number. It is inert
- * unless a test sets it (see `window.__syncstream.throttle`), and it is
- * deliberately shared across links, because a host has one uplink and not one
- * per guest.
+ * Test-only token bucket over every outbound segment byte, shared across links
+ * because a host has one uplink. Null means unshaped. Tests set it through
+ * `window.__syncstream.throttle`, since CDP network emulation does not shape
+ * WebRTC data channels.
  */
 let uplinkCapBps: number | null = null;
 let tokens = 0;
@@ -68,12 +44,7 @@ function abortError(): DOMException {
 	return new DOMException('sendSegment aborted', 'AbortError');
 }
 
-/**
- * Rejects on `signal` rather than sleeping through it. A cancelled send that
- * kept queueing here would wake, take the tokens it was waiting for, and only
- * then notice it had nothing to send -- spending the shaped uplink on a
- * segment nobody wants, which is the exact cost cancelling exists to avoid.
- */
+/** Waits for `bytes` of uplink budget. Rejects on abort without taking tokens. */
 async function spend(bytes: number, signal?: AbortSignal): Promise<void> {
 	if (uplinkCapBps === null) return;
 	for (;;) {
@@ -100,26 +71,26 @@ async function spend(bytes: number, signal?: AbortSignal): Promise<void> {
 	}
 }
 
+/**
+ * Stop feeding the SCTP buffer above this. Without the gate a send loop queues
+ * the whole file as fast as JS can iterate and the tab runs out of memory.
+ */
 export const HIGH_WATER = 1024 * 1024;
-/** Resume once it has drained to here. Keeps the buffer in a 256KB-1MB band. */
+/** Resume once it has drained to here. */
 export const LOW_WATER = 256 * 1024;
 
 /**
- * Throughput is a sliding window over real time rather than an EWMA. An EWMA
- * needs a minimum sample interval to keep bytes/dt from exploding, and that
- * floor makes it read zero for a burst that starts and finishes inside it --
- * which is exactly the moment Shaka asks for `defaultBandwidthEstimate` after
- * the first segment lands. Bucketing sidesteps that: fixed memory, no divide by
- * a near-zero dt, and it falls to zero on its own once the window ages out.
+ * Throughput is bucketed over a sliding window rather than an EWMA. An EWMA
+ * needs a minimum sample interval and reads zero for a burst that fits inside
+ * it, which is when Shaka asks for its first bandwidth estimate.
  */
 const TP_WINDOW_MS = 2000;
 const TP_BUCKETS = 20;
 const TP_BUCKET_MS = TP_WINDOW_MS / TP_BUCKETS;
 
 /**
- * How many cancelled reqIds to remember. Frames already handed to SCTP keep
- * arriving after a cancel, and the window of those in flight is bounded by
- * HIGH_WATER (~16 chunks), so this is orders of magnitude more than enough.
+ * Cancelled reqIds to remember. Frames still in flight after a cancel are
+ * bounded by HIGH_WATER (~16 chunks), so this is far more than enough.
  */
 const CANCEL_MEMORY = 256;
 
@@ -136,29 +107,16 @@ export type PeerChannels = {
 	/** Resolves when both channels are open; rejects if either dies first. */
 	ready(): Promise<void>;
 	sendControl(msg: ControlMessage): void;
-	/**
-	 * Rejects with an AbortError if the requester cancels (`cancelOutbound`),
-	 * whether that lands mid-send or arrived before the bytes were ready.
-	 */
+	/** Rejects with an AbortError if cancelled (`cancelOutbound`) before or during the send. */
 	sendSegment(reqId: number, payload: Uint8Array): Promise<void>;
-	/**
-	 * The remote no longer wants `reqId` (its `segCancel`). Stops the send if
-	 * one is running and refuses it if it has yet to start: on a seek the
-	 * abandoned segments would otherwise be pushed to completion through the
-	 * uplink ahead of the one the viewer is now waiting for.
-	 */
+	/** The remote's `segCancel`: stops a running send and refuses one that has yet to start. */
 	cancelOutbound(reqId: number): void;
 	onControl(cb: (msg: ControlMessage) => void): () => void;
 	onSegment(cb: (reqId: number, payload: Uint8Array) => void): () => void;
 	/**
-	 * We have asked the remote for `reqId` and will take its SegData frames.
-	 *
-	 * Admission is what makes the reassembly caps a bound on something: without
-	 * it, any connected peer could open a partial transfer under any reqId it
-	 * liked, on a side that never asked for anything - the host most of all,
-	 * which serves every guest and requests nothing. A frame for a reqId nobody
-	 * expects is dropped before a byte of it is retained. The expectation ends
-	 * when the payload completes or `cancelInbound` gives up on it.
+	 * Admits the remote's SegData frames for `reqId` until the payload completes
+	 * or `cancelInbound`. Frames for a reqId this side did not ask for are
+	 * dropped before anything is retained (peer input).
 	 */
 	expectInbound(reqId: number): void;
 	cancelInbound(reqId: number): void;
@@ -181,10 +139,7 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 			ordered: true
 		});
 	} catch (err) {
-		// Half-built is not a state we hand back or leave behind: the caller
-		// treats a throw here as "no channels on this peer" and never gets a
-		// handle to close `control` with, so it would sit open on a pc that
-		// outlives us.
+		// The caller gets no handle to close `control` with.
 		control.close();
 		throw err;
 	}
@@ -197,30 +152,16 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 
 	/**
 	 * Control messages that arrived before anyone subscribed, replayed to the
-	 * first subscriber. Null once that replay has happened.
-	 *
-	 * This exists because our channels are negotiated (4.6): a negotiated
-	 * channel opens as soon as the SCTP transport is up, whether or not the
-	 * remote has created its half. The host is always in the room first, so it
-	 * attaches and sends `hello` while the guest is still between `ready()` and
-	 * registering its handler. Dropping those bytes loses `hello` and `ready`
-	 * outright -- they are each sent once -- and the guest waits forever for a
-	 * host it is already connected to.
-	 *
-	 * This buffer covers only the attached-but-not-listening half of that
-	 * window. The harsher half -- the remote has not called createDataChannel
-	 * at all yet, so SCTP discards the bytes before any object exists to
-	 * buffer them -- cannot be fixed on the receiving side, because there is
-	 * no receiving side. The hello handshake repairs it at the protocol level
-	 * instead: the first hello received on a link is answered with our own
-	 * (host.ts / guest.ts), and both directions cannot fall in the gap, since
-	 * each side only sends after attaching its own channels.
+	 * first subscriber; null after that. A negotiated channel opens as soon as
+	 * SCTP is up, so a `hello` can arrive before a handler is registered here.
+	 * One sent before this side created its channels at all is discarded by
+	 * SCTP; answering the first hello received (host.ts / guest.ts) covers that.
 	 */
 	let earlyControl: ControlMessage[] | null = [];
-	/** A peer cannot make us buffer without bound before we have even listened. */
+	/** Bounds what a peer can make us buffer before we listen. */
 	const EARLY_CONTROL_MAX = 64;
 	const closeCbs = new Set<() => void>();
-	/** Senders parked in `gate`, so a close does not leave them awaiting forever. */
+	/** Senders parked in `gate`, woken on close. */
 	const gateWaiters = new Set<() => void>();
 	/** Insertion-ordered, so the oldest entry is the one to evict. */
 	const cancelled = new Set<number>();
@@ -228,18 +169,14 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 	const expected = new Set<number>();
 	/** Sends in flight, by the remote's reqId, so its `segCancel` can stop one. */
 	const sending = new Map<number, AbortController>();
-	/**
-	 * Cancels that arrived before their send began. The bytes for a request are
-	 * often still being read or encoded when the requester gives up on it, and a
-	 * cancel that only reached running sends would miss exactly those.
-	 */
+	/** Cancels that arrived before their send began (bytes still being read or encoded). */
 	const cancelledOutbound = new Set<number>();
 
 	let bytesSent = 0;
 	let bytesRecv = 0;
 	let closed = false;
 
-	// Throughput: received bytes per 100ms bucket over a rolling 2s window.
+	// Received bytes per bucket.
 	const tpBuckets = new Float64Array(TP_BUCKETS);
 	const tpStart = performance.now();
 	let tpEpoch = Math.floor(tpStart / TP_BUCKET_MS);
@@ -266,8 +203,8 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 		let sum = 0;
 		for (const b of tpBuckets) sum += b;
 		if (sum === 0) return 0;
-		// Divide by the time actually observed, not the nominal window, so a link
-		// younger than 2s is not under-reported by the empty part of its history.
+		// Divide by the time observed, not the nominal window, so a link younger
+		// than the window is not under-reported.
 		const spanMs = Math.min(Math.max(now - tpStart, TP_BUCKET_MS), TP_WINDOW_MS);
 		return (sum * 1000) / spanMs;
 	}
@@ -284,10 +221,10 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 			try {
 				dc.close();
 			} catch {
-				// Already gone with the connection; nothing to unwind.
+				// Already gone with the connection.
 			}
 		}
-		// The pc belongs to trystero. We only ever own the channels on it.
+		// The pc belongs to trystero; only the channels are ours to close.
 
 		for (const wake of [...gateWaiters]) wake();
 		gateWaiters.clear();
@@ -309,7 +246,7 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 		if (typeof ev.data !== 'string') return; // control is JSON only
 		recorded(ev.data.length);
 		const msg = decodeControl(ev.data);
-		if (!msg) return; // a peer sending garbage is a peer to ignore, not a room to tear down
+		if (!msg) return; // peer input: garbage is ignored, the link stays up
 		if (controlCbs.size === 0 && earlyControl !== null) {
 			if (earlyControl.length < EARLY_CONTROL_MAX) earlyControl.push(msg);
 			return;
@@ -327,12 +264,11 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 			const frame = decodeFrame(ev.data);
 			if (frame.type !== WireMsgType.SegData) return;
 			reqId = frame.requestId;
-			// Not asked for, or no longer wanted: dropped before anything is
-			// allocated for it. See `expectInbound`.
+			// Not asked for, or cancelled: dropped before anything is allocated.
 			if (!expected.has(reqId) || cancelled.has(reqId)) return;
 			done = reassembler.push(frame);
 		} catch {
-			// Malformed framing costs us one dropped request, not the connection.
+			// Malformed framing drops one request, not the connection.
 			return;
 		}
 		if (!done) return;
@@ -372,16 +308,13 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 	const readyPromise = Promise.all([channelReady(control), channelReady(data)]).then(
 		() => undefined
 	);
-	// ready() may be called long after attach, or never. Keep a failure from
-	// surfacing as an unhandled rejection in the meantime.
+	// ready() may never be called; a failure must not go unhandled.
 	readyPromise.catch(() => {});
 
 	/**
-	 * The awaited backpressure gate. Returns immediately while the SCTP buffer
-	 * has room; otherwise parks the caller until 'bufferedamountlow' fires.
-	 *
-	 * Checking bufferedAmount and registering the listener happen in the same
-	 * synchronous turn, so the event cannot slip through between them.
+	 * Backpressure. Resolves at once while the SCTP buffer has room, otherwise
+	 * when 'bufferedamountlow' fires. The bufferedAmount check and the listener
+	 * registration share one synchronous turn, so the event cannot be missed.
 	 */
 	function gate(signal?: AbortSignal): Promise<void> {
 		if (closed) return Promise.reject(new Error(`channel: link to ${peerId} is closed`));
@@ -417,9 +350,8 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 		ready: () => readyPromise,
 
 		sendControl(msg: ControlMessage): void {
-			// Dropped rather than thrown: a peer disappearing mid-broadcast is
-			// routine, and every call site guarding readyState would be noise.
-			// onClose is the signal that the link is gone.
+			// Dropped rather than thrown when the channel is not open: a peer
+			// leaving mid-broadcast is routine, and onClose reports it.
 			if (control.readyState !== 'open') return;
 			const raw = encodeControl(msg);
 			control.send(raw);
@@ -469,10 +401,9 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 			if (earlyControl !== null) {
 				const queued = earlyControl;
 				earlyControl = null;
-				// A microtask, not a synchronous replay: the caller registers
-				// onControl and onSegment back to back, and delivering `ready`
-				// inside the first call would start playback before the segment
-				// handler exists, so every segment reply would be dropped instead.
+				// Replayed in a microtask: the caller registers onControl and
+				// onSegment back to back, and a `ready` delivered inside the first
+				// call would start playback before the segment handler exists.
 				if (queued.length > 0) {
 					queueMicrotask(() => {
 						for (const msg of queued) {
@@ -498,10 +429,7 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 		cancelInbound(reqId: number): void {
 			expected.delete(reqId);
 			reassembler.cancel(reqId);
-			// Dropping the partial is not enough on its own: chunks already handed
-			// to SCTP keep arriving and would open a fresh entry that never
-			// completes and so is never freed. Every cancelled seek would leak
-			// its in-flight window.
+			// Chunks already in flight keep arriving and must not open a new partial.
 			cancelled.add(reqId);
 			if (cancelled.size > CANCEL_MEMORY) {
 				const oldest = cancelled.values().next().value;
@@ -513,8 +441,7 @@ export function attachChannels(pc: RTCPeerConnection, peerId: string): PeerChann
 			return {
 				bytesSent,
 				bytesRecv,
-				// Control traffic is a few hundred bytes per second against a media
-				// stream, so it is folded in rather than tracked apart.
+				// Includes control traffic, which is negligible next to media.
 				throughputBps: throughput(),
 				outboundQueue: data.bufferedAmount + control.bufferedAmount,
 				pendingInbound: reassembler.pendingBytes

@@ -1,32 +1,12 @@
 /**
- * Rep 0 from a stream: an HLS playlist whose pieces are MP4 fragments, passed
- * on to the room as they are (PLAN.md 3, with the film somewhere else again).
+ * Rep 0 from an HLS stream whose pieces are MP4 fragments, passed through as
+ * they are. The playlist's grid becomes rep 0's grid: the index is built from
+ * EXTINF, so it is only as exact as the playlist.
  *
- * source.ts cuts rep 0 out of a file. A stream arrives already cut: its
- * pieces are CMAF segments behind one init segment, which is exactly what the
- * origin serves and what the ladder takes as its encoder input. So nothing is
- * re-wrapped here. The stream's own grid becomes rep 0's grid, a segment is
- * the piece the playlist names, and the lower rungs are made from those by
- * the same ladder that makes them for a file - the CMAF contract (PLAN.md
- * 4.1) holding by construction for the same reason it does there.
- *
- * What a file's moov would have said is spread across three places instead:
- *
- *  - The playlist says how many pieces there are and how long each plays.
- *    That is the whole index, and it is approximate: EXTINF is a decimal, not
- *    a count of ticks, and it is all any HLS player has to go on either.
- *  - The init segment says what the tracks are (codec, size, decoder config).
- *  - The first piece says where the stream's clock starts and how its frames
- *    are laid out, which nothing else does. It is wanted first anyway, so it
- *    is fetched whole and kept as segment 0.
- *
- * Time. A stream's clock need not start at zero, and its first frame need not
- * be shown at its first decode time. The presentation starts at the first
- * moment every track has something to show, stated as each track's
- * presentationTimeOffset. Edit lists in the init segment are taken out and
- * not honoured: what a stream's edit list says varies by packager and is
- * ignored by the players streams are tested against, so the raw timestamps of
- * the pieces are the timeline its publisher actually checked.
+ * The first piece of each track says where its clock starts. The presentation
+ * starts at the first moment every track has something to show, stated as
+ * each track's presentationTimeOffset. Edit lists in the init segment are
+ * stripped and not honoured; the pieces' raw timestamps are the timeline.
  */
 
 import { MP4BoxBuffer, type ISOFile } from 'mp4box';
@@ -56,30 +36,30 @@ import {
 	type VideoTrackInfo
 } from '$lib/media/types';
 
-/** As much of an opened playlist link as a stream is read through. */
+/** The part of an opened playlist link a stream is read through. */
 export type Stream = Pick<RemotePlaylist, 'url' | 'text' | 'get'>;
 
 /**
  * How far apart two tracks may start and still be treated as starting
  * together, with the later one deciding where the presentation begins. Real
  * streams differ by a frame or two of reorder delay. Past this the gap is
- * part of the film, and trimming it would cut seconds off the other track.
+ * part of the film, and the earlier track decides.
  */
 const MAX_START_SPREAD_SEC = 1;
 
-/** What the first piece of a track says about the track's clock. */
+/** What the first piece of a track says about the track's clock, in `timescale` ticks. */
 export type Timing = {
 	timescale: number;
-	/** The first sample's decode time: the piece's own tfdt, where the track's timeline starts. */
+	/** The first sample's decode time, where the track's timeline starts. */
 	firstDts: number;
-	/** The earliest presentation time in the piece: when its first frame is shown. */
+	/** The earliest presentation time in the piece. */
 	firstShown: number;
 	/** How far past the end of the last decode the last frame shown runs. Zero without B-frames. */
 	reorder: number;
-	/** Samples in the piece, and the ticks they span. Their ratio is the frame rate. */
+	/** Samples in the piece, and the ticks they span. */
 	samples: number;
 	span: number;
-	/** Whether the piece opens on a sync sample, which is what lets it be played from. */
+	/** Whether the piece opens on a sync sample. */
 	keyframe: boolean;
 };
 
@@ -87,7 +67,7 @@ type Loaded = { playlist: MediaPlaylist; init: Uint8Array; first: Uint8Array };
 
 type TrackPlan = {
 	segments: readonly Segment[];
-	/** The init segment as it is served: the stream's own, less its edit list. */
+	/** The stream's init segment, less its edit list. */
 	init: Uint8Array;
 	first: Uint8Array;
 	index: TrackIndex;
@@ -104,7 +84,6 @@ const MUXED = new FaultError({
 	remedy: SAVE_REMEDY
 });
 
-/** The browser's word on a variant that states its codecs. */
 function playableVariant(variant: Variant): boolean {
 	const checker = playbackChecker();
 	if (!checker || !variant.codecs) return true;
@@ -140,8 +119,8 @@ async function load(stream: Stream, playlist: MediaPlaylist): Promise<Loaded> {
 
 /**
  * Reads the first piece's sample layout through the parser that already holds
- * its init segment. `at` is where the piece sits in the stream the parser has
- * seen so far, which is straight after the init.
+ * its init segment. `at` is the piece's offset in what the parser has seen,
+ * which is straight after the init.
  */
 function measure(iso: ISOFile, trackId: number, at: number, first: Uint8Array, what: string) {
 	const whole = first.byteOffset === 0 && first.byteLength === first.buffer.byteLength;
@@ -149,11 +128,11 @@ function measure(iso: ISOFile, trackId: number, at: number, first: Uint8Array, w
 	try {
 		iso.appendBuffer(MP4BoxBuffer.fromArrayBuffer(buf, at));
 	} catch {
-		// Unparseable is the same answer as empty, and is given below.
+		// Unparseable is treated as empty, below.
 	}
 	const trak = iso.getTrackById(trackId);
 	const samples = trak?.samples ?? [];
-	// The parser has what it needs from the piece; the bytes are ours to keep.
+	// The parser has what it needs from the piece; release its hold on the bytes.
 	iso.stream.buffers.length = 0;
 	if (samples.length === 0) {
 		throw broken(`The first piece of this stream's ${what} holds nothing that reads as ${what}.`);
@@ -177,19 +156,16 @@ function measure(iso: ISOFile, trackId: number, at: number, first: Uint8Array, w
 		span: Math.max(1, decodeEnd - first0.dts),
 		keyframe: first0.is_sync
 	};
-	// The sample table was only ever wanted for these numbers.
+	// The sample table is not needed again.
 	samples.length = 0;
 	return timing;
 }
 
 /**
  * The segment index for one track of a stream: the playlist's durations laid
- * end to end from where the first piece says the track's clock starts.
- *
- * Each boundary is rounded from the running total rather than each duration
- * on its own, so the error at piece N is half a tick, not N halves. What it
- * cannot do is be more exact than the playlist: the true boundaries are in
- * the pieces, and reading every one to learn them is the whole download.
+ * end to end from where the first piece says the track's clock starts. Each
+ * boundary is rounded from the running total, so rounding error does not
+ * accumulate. The true boundaries are in the pieces, which are not read here.
  */
 export function streamIndex(
 	track: Track,
@@ -203,8 +179,7 @@ export function streamIndex(
 	for (const seg of segments) {
 		total += seg.durationSec;
 		// Strictly increasing whatever the playlist claims: a zero-length piece
-		// still occupies a place in the index, and a duration of zero is not one
-		// a manifest can state.
+		// still has a place in the index, and a manifest cannot state a zero duration.
 		edges.push(Math.max(edges[edges.length - 1] + 1, firstDts + Math.round(total * timescale)));
 	}
 	const end = edges[edges.length - 1];
@@ -223,7 +198,6 @@ export function streamIndex(
 	};
 }
 
-/** One track as it was found: its pieces, its init segment read, and its clock. */
 type Part<T> = { loaded: Loaded; info: T; timing: Timing };
 
 function part<T extends VideoTrackInfo | AudioTrackInfo>(
@@ -231,8 +205,8 @@ function part<T extends VideoTrackInfo | AudioTrackInfo>(
 	init: InitTracks,
 	info: T
 ): Part<T> {
-	// An encrypted track declares itself as `encv`/`enca` wrapped round the real
-	// codec, whether or not the playlist admitted to a key.
+	// An encrypted track declares itself as `encv`/`enca`, whether or not the
+	// playlist has an EXT-X-KEY.
 	if (/^enc[va]/i.test(info.codec)) {
 		throw new FaultError({
 			code: 'encrypted',
@@ -246,7 +220,7 @@ function part<T extends VideoTrackInfo | AudioTrackInfo>(
 	};
 }
 
-/** The first piece's size over its length: the only bitrate a playlist of one rendering offers. */
+/** Bits per second, from the first piece's size over its length. */
 const measuredRate = (p: Part<unknown>): number =>
 	Math.round((p.loaded.first.byteLength * 8 * p.timing.timescale) / p.timing.span);
 
@@ -297,7 +271,7 @@ async function readStream(stream: Stream): Promise<{ probe: ProbeResult; plan: P
 			audio = part(extra, extraInit, extraInit.audio);
 		}
 	} else if (mainInit.audio) {
-		// Sound only: a media playlist of a soundtrack, or a stream with no picture.
+		// Audio only.
 		audio = part(main, mainInit, mainInit.audio);
 	}
 
@@ -346,8 +320,8 @@ async function readStream(stream: Stream): Promise<{ probe: ProbeResult; plan: P
 			durationSec: index.durationSec,
 			fps: Math.round(((timing.samples * timing.timescale) / timing.span) * 1000) / 1000,
 			bitrate: stated > 0 ? stated : measuredRate(video),
-			// A stream can only be cut where it already is, so its longest piece is
-			// the widest segment it forces on the grid, as a keyframe gap is a file's.
+			// A stream can only be cut where it already is, so its longest piece
+			// stands in for a file's keyframe gap.
 			maxRapGapSec:
 				index.segments.reduce((max, s) => Math.max(max, s.duration), 0) / index.timescale
 		};
@@ -367,8 +341,8 @@ function streamSource(stream: Stream, probe: ProbeResult, plan: Plan): Source {
 	const inflight = new Map<string, Promise<Uint8Array>>();
 	let closed = false;
 
-	// Only what serving needs. The first pieces go into the cache, where they
-	// can be evicted like any other; held here as well they never could be.
+	// The first pieces go into the cache and are not held here, so they can be
+	// evicted like any other.
 	const tracks: Partial<Record<Track, Omit<TrackPlan, 'first'>>> = {};
 	for (const track of ['video', 'audio'] as const) {
 		const p = plan[track];
@@ -393,8 +367,8 @@ function streamSource(stream: Stream, probe: ProbeResult, plan: Plan): Source {
 		videoIndex: tracks.video?.index ?? null,
 		audioIndex: tracks.audio?.index ?? null,
 		durationSec: probe.durationSec,
-		// A stream's pieces each begin on a keyframe, so there is never a GOP
-		// ahead of the start to keep (source.ts `leadIn`).
+		// Every piece begins on a keyframe, so there is no GOP ahead of the start
+		// to keep (see source.ts `leadIn`).
 		leadInSec: 0,
 
 		getInit,
@@ -423,8 +397,8 @@ function streamSource(stream: Stream, probe: ProbeResult, plan: Plan): Source {
 				);
 			}
 
-			// No queue between requests, where source.ts has a mutex: there is no
-			// parser here for two reads to share, and the pieces are separate files.
+			// No mutex, unlike source.ts: there is no parser for two reads to
+			// share, and the pieces are separate files.
 			const job = stream
 				.get(piece.url, piece.range ?? undefined)
 				.then((buf) => {
@@ -448,9 +422,9 @@ function streamSource(stream: Stream, probe: ProbeResult, plan: Plan): Source {
 }
 
 /**
- * A film that is a stream. `name` is what to call it; the playlist has no
- * opinion. Probing is where every request that decides anything is made: the
- * playlists, the init segments and the first piece of each track.
+ * A stream as a `Feed`. `probe()` makes every request that decides anything
+ * (the playlists, the init segments and the first piece of each track) and
+ * must run before `open()`.
  */
 export function hlsFeed(stream: Stream, name: string): Feed {
 	let plan: Plan | null = null;

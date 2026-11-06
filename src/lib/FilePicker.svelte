@@ -1,16 +1,5 @@
 <script lang="ts">
-	/**
-	 * The host's first move: hand the room a film, as a file off local disk or
-	 * as a link to one.
-	 *
-	 * Drops land anywhere in the window rather than only on the box. Aiming a
-	 * dragged file at a small target is the fiddly part of drag-and-drop, and
-	 * there is nothing else on this page a file could sensibly be dropped onto.
-	 *
-	 * The link field sits under the box and is the lesser of the two on purpose:
-	 * a file always works and a link works only when its server allows it, so
-	 * the page should not read as though they were equals.
-	 */
+	/** The host picks a film: a file, dropped anywhere in the window or browsed for, or a link. */
 
 	import FaultNotice from '$lib/FaultNotice.svelte';
 	import { parseLink, type Link } from '$lib/media/remote';
@@ -18,26 +7,16 @@
 
 	type Props = {
 		onFile: (file: File) => void;
-		/** A link that is worth trying. Whether its server will answer is the engine's to find out. */
+		/** A link that parsed. Nothing has been fetched yet. */
 		onLink: (link: Link) => void;
 		/**
-		 * Anything we can answer without touching the probe or the network:
-		 * folders, non-video, several at once, something that is not a link.
+		 * Rejections decided here, without the probe or the network: folders,
+		 * non-video, several files at once, something that is not a link.
 		 */
 		onReject: (fault: Fault) => void;
 		/** A file is being read. Picking a second one now would race the first. */
 		busy?: boolean;
-		/**
-		 * Why the last file handed to this picker will not play - whether we refused
-		 * it outright or the probe did.
-		 *
-		 * It renders here rather than at the top of the page because this is the
-		 * control it is about: the message names a file the picker was just given
-		 * and asks for a different one. Once the picker could also open below a
-		 * playing film, the page-top banner was 710px away from it and, with the
-		 * picker scrolled into view to be used at all, 282px above the top of the
-		 * viewport - so a host dropped a bad file and watched the screen not change.
-		 */
+		/** Why the last pick will not play, whether refused here or by the probe. */
 		rejected?: Fault | null;
 	};
 
@@ -50,13 +29,12 @@
 	let pasted = $state('');
 
 	/**
-	 * dragenter/dragleave fire for every element the pointer crosses, so a plain
-	 * boolean flickers off the moment the cursor passes onto a child. Counting
-	 * enters against leaves is what keeps the highlight lit across the crossing.
+	 * dragenter/dragleave fire for every element the pointer crosses, so enters
+	 * are counted against leaves; a plain boolean would flicker.
 	 */
 	let depth = 0;
 
-	/** Dragging selected text or a link must not light the page up. Only files may. */
+	/** True for file drags only, not dragged text or links. */
 	const carriesFile = (dt: DataTransfer | null) => !!dt && [...dt.types].includes('Files');
 
 	function onDragEnter(e: DragEvent) {
@@ -68,15 +46,8 @@
 
 	function onDragOver(e: DragEvent) {
 		if (!carriesFile(e.dataTransfer)) return;
-		// Without this the browser navigates away to the file instead of letting
-		// the page have it, which loses the room.
-		//
-		// So it happens whether or not we want the file. Bowing out while busy by
-		// returning early was the same thing as refusing the drop, and refusing a
-		// drop is what hands it back to the browser: a host who dropped a second
-		// film while the first was still being read left the room, and took every
-		// guest with them. Refusing it is `onDrop`'s job, which can refuse it
-		// without also surrendering it. The cursor says so in the meantime.
+		// Always, even while busy: an unclaimed file drop makes the browser
+		// navigate to the file, which ends the room. onDrop does the refusing.
 		e.preventDefault();
 		if (e.dataTransfer) e.dataTransfer.dropEffect = busy ? 'none' : 'copy';
 	}
@@ -99,14 +70,12 @@
 	function onChange(e: Event) {
 		const el = e.target as HTMLInputElement;
 		take(el.files, null);
-		// Let the same file be picked twice. Without this, re-picking the path
-		// that just failed fires no change event at all and the click looks dead.
+		// Otherwise picking the same file again fires no change event.
 		el.value = '';
 	}
 
 	function take(files: FileList | null, items: DataTransferItemList | null) {
-		// A dragged folder arrives as one entry-less File, so the only way to tell
-		// it from a video is to ask the entry rather than the file.
+		// A dragged folder arrives as a File; only its entry says it is a directory.
 		const entry = items?.[0]?.webkitGetAsEntry?.();
 		if (entry?.isDirectory) {
 			onReject(notVideo(`"${entry.name}" is a folder. Drop the video file inside it instead.`));
@@ -119,9 +88,8 @@
 		}
 
 		const file = files[0];
-		// An empty type means the browser did not recognise the extension, which
-		// is not the same as knowing it is not a video: the probe reads the actual
-		// bytes and gives a far better answer than a guess from the name would.
+		// An empty type only means the browser did not recognise the extension;
+		// the probe decides from the bytes.
 		if (file.type && !file.type.startsWith('video/')) {
 			onReject(notVideo(`"${file.name}" is not a video file.`));
 			return;
@@ -153,14 +121,7 @@
 />
 
 {#if dragging}
-	<!--
-		The whole window is the drop target, so the whole window is what lights up.
-		The scrim has to be heavy enough that the page reads as inert behind one
-		instruction; a light one leaves the picker below competing with this for
-		attention while both say the same thing.
-
-		pointer-events-none so the drop still reaches the window handler above.
-	-->
+	<!-- pointer-events-none so the drop still reaches the window handlers. -->
 	<div
 		class="pointer-events-none fixed inset-0 z-20 flex items-center justify-center bg-moonstone-900/80 backdrop-blur-sm"
 		data-testid="drop-overlay"
@@ -174,18 +135,13 @@
 {/if}
 
 <div class="mb-4 flex w-full max-w-xl flex-col">
-	<!--
-		Above the drop zone, so the reason and the retry read as one thing: the
-		message ends in "drop another one" and the box that takes it is the next
-		thing under it.
-	-->
 	{#if rejected}
 		<div class="mb-3">
 			<FaultNotice fault={rejected} testid="unplayable" />
 		</div>
 	{/if}
 
-	<!-- No lit state: while a file is over the page the overlay covers this entirely. -->
+	<!-- No drag-over state: the overlay covers this while a file is over the page. -->
 	<label
 		class="flex w-full cursor-pointer flex-col items-center rounded-lg border-2 px-8 py-12 text-center transition focus-within:ring-2 focus-within:ring-moonstone-500 {busy
 			? 'cursor-progress border-solid border-moonstone-300 bg-white/50'
@@ -224,11 +180,7 @@
 		{/if}
 	</label>
 
-	<!--
-		Kept through a rejection, text and all: the commonest fix for a link that
-		would not open is an edit to it, and a field that emptied itself would
-		make the host find and paste the whole address again to change one part.
-	-->
+	<!-- The field keeps its text through a rejection so the link can be corrected in place. -->
 	<form class="mt-3 flex w-full gap-2" onsubmit={submitLink} data-testid="link-form">
 		<input
 			bind:value={pasted}

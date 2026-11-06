@@ -1,12 +1,6 @@
 /**
- * The host's side of the mesh (PLAN.md 7, Phase 5): who holds what.
- *
- * Guests announce their caches; the tracker answers "who has key K" with the
- * peers that said so and are still connected. Every claim is scoped to the
- * film it was made about (`Ready.film`): a segment key names different bytes
- * under each film the host puts on, and a claim about the previous film's
- * bytes, honoured after a switch, pointed guests at the wrong picture and had
- * them cache it (REVIEW F-04).
+ * Host-side record of which guest holds which segment. Claims are scoped to the
+ * current film, because segment keys name different bytes under each film.
  */
 
 import { parseSegKey } from '$lib/protocol/control';
@@ -24,11 +18,6 @@ export class Tracker {
 		this.#film = film;
 	}
 
-	/**
-	 * A new film is on. Every claim named the old film's bytes under keys the
-	 * new film reuses, so all of them go, and from here only announcements and
-	 * queries stamped with `film` are honoured.
-	 */
 	setFilm(film: string): void {
 		if (film === this.#film) return;
 		this.#film = film;
@@ -36,21 +25,13 @@ export class Tracker {
 		this.#byPeer.clear();
 	}
 
-	/**
-	 * `keys` is peerId's complete cache, not a delta: what is absent has been
-	 * evicted (see mesh.ts flushAnnounce). Off a peer's control channel, so
-	 * typed but unchecked - a guest sending nonsense is a guest to ignore, not
-	 * an exception to throw through the room's dispatcher.
-	 */
+	/** `keys` is peerId's complete cache, not a delta. Peer input: malformed entries are skipped. */
 	handleHave(peerId: string, film: string, keys: unknown): void {
 		if (!Array.isArray(keys)) return;
-		// A cache of the previous film, announced by a guest that has not yet
-		// rebuilt around this one. Its keys collide with this film's; pointing
-		// anyone at them would serve the wrong picture.
 		if (film !== this.#film) return;
 		const next = new Set<string>();
 		for (const key of keys) {
-			if (next.size >= HAVE_MAX_KEYS) break; // a peer is untrusted; its `have` is not a memory budget
+			if (next.size >= HAVE_MAX_KEYS) break;
 			if (typeof key === 'string' && parseSegKey(key)) next.add(key);
 		}
 
@@ -73,10 +54,7 @@ export class Tracker {
 		else this.#byPeer.set(peerId, next);
 	}
 
-	/**
-	 * Who holds each of `keys`, among peers `isLive` still vouches for. A stale
-	 * name here is a round trip the asker spends on nobody.
-	 */
+	/** Who holds each of `keys`, among peers `isLive` still vouches for. */
 	sources(
 		film: string,
 		keys: unknown,
@@ -94,7 +72,6 @@ export class Tracker {
 		return out;
 	}
 
-	/** A peer that left holds nothing. */
 	forget(peerId: string): void {
 		const keys = this.#byPeer.get(peerId);
 		if (!keys) return;

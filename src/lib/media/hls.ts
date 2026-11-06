@@ -1,29 +1,17 @@
 /**
- * HLS playlists, read (RFC 8216): what a playlist's text says, and whether the
- * stream it describes is one this app can relay.
- *
- * Pure text in, plain data out. Nothing here fetches anything; hls-source.ts
- * does that, and decides what to do with what this module tells it.
- *
- * A stream is relayed, not played: the host passes the stream's own pieces on
- * as rep 0 and the room sees the same origin it sees for a file (PLAN.md 3).
- * That decides what a stream has to be. Its pieces must already be what a
- * guest's browser takes - MP4 fragments behind one init segment - because
- * nothing here re-wraps them, and it must be finished, in the clear, and one
- * continuous recording, because the room is somewhere on a single fixed
- * timeline together. Each thing a stream can be instead is named below
- * (`mediaFault`) rather than discovered later as a player error.
+ * HLS playlist parsing (RFC 8216), and why a stream cannot be relayed
+ * (`mediaFault`). Pure text in, plain data out; hls-source.ts does the fetching.
  */
 
 import type { Fault } from '$lib/protocol/control';
 import { FaultError } from '$lib/protocol/control';
 import type { ByteRange } from '$lib/media/remote';
 
-/** Somewhere bytes are kept: a whole address, or a range of one. */
+/** A whole address, or a byte range of one. */
 export type Piece = { readonly url: string; readonly range: ByteRange | null };
 
 export type Segment = Piece & {
-	/** EXTINF: how long the playlist says this piece plays for. */
+	/** From EXTINF. */
 	readonly durationSec: number;
 };
 
@@ -32,34 +20,31 @@ export type MediaPlaylist = {
 	readonly segments: readonly Segment[];
 	/** EXT-X-MAP: the init segment. Null when the pieces are not MP4 fragments. */
 	readonly map: Piece | null;
-	/** EXT-X-ENDLIST: nothing more will be added. Without it the stream is live. */
+	/** EXT-X-ENDLIST. Without it the stream is live. */
 	readonly ended: boolean;
-	/** EXT-X-KEY's method, when the pieces are encrypted. */
+	/** EXT-X-KEY's METHOD, when the pieces are encrypted. */
 	readonly encryption: string | null;
-	/**
-	 * The pieces are not one run of one recording: an EXT-X-DISCONTINUITY or a
-	 * second init segment part-way through, where the timeline starts again.
-	 */
+	/** An EXT-X-DISCONTINUITY or a second init segment part-way through: the timeline restarts. */
 	readonly spliced: boolean;
-	/** Tags that change what the playlist means and are not read here, by name. */
+	/** Tags found that change what the playlist means and are not handled here. */
 	readonly unread: readonly string[];
 };
 
-/** EXT-X-STREAM-INF: one rendering of the film, at one size and rate. */
+/** EXT-X-STREAM-INF. */
 export type Variant = {
 	readonly url: string;
-	/** BANDWIDTH: the peak, in bits per second, of everything this variant plays. */
+	/** BANDWIDTH: peak bits per second. */
 	readonly bandwidth: number;
 	readonly averageBandwidth: number | null;
 	readonly width: number | null;
 	readonly height: number | null;
 	/** CODECS, split. Null when the playlist does not say. */
 	readonly codecs: readonly string[] | null;
-	/** AUDIO: the group of EXT-X-MEDIA renditions this variant's sound comes from. */
+	/** AUDIO: the GROUP-ID of the EXT-X-MEDIA renditions carrying this variant's sound. */
 	readonly audioGroup: string | null;
 };
 
-/** EXT-X-MEDIA TYPE=AUDIO: one soundtrack. */
+/** EXT-X-MEDIA TYPE=AUDIO. */
 export type Rendition = {
 	readonly groupId: string;
 	readonly name: string;
@@ -79,26 +64,21 @@ export type MasterPlaylist = {
 export type Playlist = MasterPlaylist | MediaPlaylist;
 
 /**
- * The tallest picture taken as rep 0 when the stream offers a choice. The
- * host's uplink is the room's only transport and every lower rung is made by
- * decoding rep 0, so a 4K rendering costs the host its downlink and its CPU to
- * serve guests who will mostly be sent 720p. A stream that offers nothing at
- * or under this is taken at its smallest.
+ * The tallest variant taken as rep 0. Every lower rung is made by decoding
+ * rep 0 on the host, so a larger one costs the host downlink and CPU. A stream
+ * with nothing at or under this is taken at its smallest.
  */
 export const MAX_REP0_HEIGHT = 1080;
 
 export const SAVE_REMEDY =
 	'Save it as one file first and pick that: ffmpeg -i "the link" -c copy film.mp4';
 
-/** Tags that are honoured by ignoring them would be wrong: each changes which bytes are the film. */
+/** Ignoring these would be wrong: each changes which bytes are the film. */
 const UNREAD_TAGS = ['EXT-X-GAP', 'EXT-X-DEFINE'];
 
 const broken = (detail: string): FaultError => new FaultError({ code: 'damaged', detail });
 
-/**
- * An attribute list: `KEY=value,KEY="quoted, with commas"`. Quotes are taken
- * off, and nothing else is interpreted.
- */
+/** Parses an attribute list: `KEY=value,KEY="quoted, with commas"`. Quotes are stripped. */
 function attributes(list: string): Map<string, string> {
 	const out = new Map<string, string>();
 	for (const m of list.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^",]*)/g)) {
@@ -115,7 +95,7 @@ function resolved(uri: string, base: string): string {
 	}
 }
 
-/** A whole number of at least `min`, or null: lengths and offsets off the wire. */
+/** A whole number of at least `min`, or null. */
 function whole(text: string | undefined, min = 0): number | null {
 	if (text === undefined || !/^\d+$/.test(text)) return null;
 	const n = Number(text);
@@ -123,8 +103,8 @@ function whole(text: string | undefined, min = 0): number | null {
 }
 
 /**
- * `n[@o]`: n bytes starting at o, or where the previous range of the same
- * address ended when o is left out.
+ * `n[@o]`: n bytes starting at o, or at `after` (where the previous range of
+ * the same address ended) when o is left out.
  */
 function byteRange(text: string, after: number | undefined): ByteRange {
 	const [n, o] = text.trim().split('@');
@@ -186,7 +166,7 @@ function parseMaster(lines: string[], base: string): MasterPlaylist {
 function parseMedia(lines: string[], base: string): MediaPlaylist {
 	const segments: Segment[] = [];
 	const unread = new Set<string>();
-	/** Where the last range of each address ended, for a range that gives no offset. */
+	// Where the last range of each address ended, for a range that gives no offset.
 	const rangeEnds = new Map<string, number>();
 	let map: Piece | null = null;
 	let ended = false;
@@ -210,8 +190,8 @@ function parseMedia(lines: string[], base: string): MediaPlaylist {
 				url: resolved(uri, base),
 				range: mapRange ? byteRange(mapRange, 0) : null
 			};
-			// A second init segment, or one that arrives after pieces it does not
-			// cover, is a second recording as far as a decoder is concerned.
+			// A different init segment, or one that arrives after pieces it does
+			// not cover, starts a second recording.
 			if (map ? !samePiece(map, next) : segments.length > 0) spliced = true;
 			map ??= next;
 		} else if (line.startsWith('#EXT-X-KEY:')) {
@@ -238,10 +218,9 @@ function parseMedia(lines: string[], base: string): MediaPlaylist {
 }
 
 /**
- * Reads a playlist. `baseUrl` is where it was served from, which is what the
- * addresses in it are relative to. Throws a `FaultError` when the text is not
- * a playlist or names something unreadable; a playlist that reads fine and
- * describes a stream that cannot be relayed is `mediaFault`'s to say.
+ * `baseUrl` is where the playlist was served from; its addresses are relative
+ * to that. Throws a `FaultError` when the text is not a playlist or names
+ * something unreadable. Whether the stream can be relayed is `mediaFault`'s call.
  */
 export function parsePlaylist(text: string, baseUrl: string): Playlist {
 	const lines = text
@@ -252,7 +231,7 @@ export function parsePlaylist(text: string, baseUrl: string): Playlist {
 	if (lines[0] !== '#EXTM3U') {
 		throw broken('The stream gave something that is not a playlist where a playlist should be.');
 	}
-	// A playlist is one kind or the other, and says which by what it lists.
+	// Only a master playlist lists variants.
 	if (lines.some((line) => line.startsWith('#EXT-X-STREAM-INF:'))) {
 		return parseMaster(lines, baseUrl);
 	}
@@ -260,9 +239,10 @@ export function parsePlaylist(text: string, baseUrl: string): Playlist {
 }
 
 /**
- * Why the stream this playlist describes cannot be relayed, or null when it
- * can. In the order a host would want them: a stream that is encrypted or
- * live is not one that saving to a file would fix, so it is told that first.
+ * Why the stream cannot be relayed, or null when it can. Its pieces are passed
+ * on as rep 0 untouched, so it must be finished, unencrypted, MP4 fragments
+ * behind one init segment, and one continuous recording. Encrypted and live
+ * come first because saving to a file would not fix them.
  */
 export function mediaFault(playlist: MediaPlaylist): Fault | null {
 	if (playlist.encryption) {
@@ -307,7 +287,7 @@ export function mediaFault(playlist: MediaPlaylist): Fault | null {
 	return null;
 }
 
-/** Whether an RFC 6381 codec string names sound. Everything a stream states that is not, is picture. */
+/** Whether an RFC 6381 codec string names audio. Anything else is taken as video. */
 export const isAudioCodec = (codec: string): boolean =>
 	/^(mp4a|ac-3|ec-3|ac-4|opus|flac|alac|dts)/i.test(codec);
 
@@ -315,23 +295,19 @@ const hasPicture = (v: Variant): boolean =>
 	v.height !== null || (v.codecs?.some((c) => !isAudioCodec(c)) ?? false);
 
 /**
- * Picks the rendering to relay as rep 0, or null when the playlist offers
- * none. The best picture this browser plays untouched, held to
- * `MAX_REP0_HEIGHT` when there is anything at or under it; the lower rungs
- * are made from it here, as they are for a file.
- *
- * `playable` is the browser's answer for a variant that states its codecs. One
- * that does not state them is taken at its word and judged when its init
- * segment has been read. When nothing is playable the best of the rest is
- * returned all the same: the probe will say whether it can be converted, and
- * by name if it cannot.
+ * Picks the variant to relay as rep 0, or null when the playlist offers none:
+ * the best picture this browser plays natively, at or under `MAX_REP0_HEIGHT`
+ * when there is one. `playable` is only asked about variants that state their
+ * codecs; one that does not is judged later, from its init segment. When
+ * nothing is playable the best of the rest is returned anyway, and the probe
+ * decides whether it can be converted.
  */
 export function chooseVariant(
 	master: MasterPlaylist,
 	playable: (variant: Variant) => boolean
 ): Variant | null {
 	const withPicture = master.variants.filter(hasPicture);
-	// A playlist of sound only is a film with no picture, and is played as one.
+	// An audio-only playlist is still relayed.
 	const all = withPicture.length > 0 ? withPicture : [...master.variants];
 	if (all.length === 0) return null;
 
@@ -347,14 +323,14 @@ export function chooseVariant(
 		);
 	const within = pool.filter((v) => (v.height ?? 0) <= MAX_REP0_HEIGHT);
 	if (within.length > 0) return best(within);
-	// Everything is larger than we would choose: the least of it.
+	// Everything is over the cap: take the smallest.
 	return pool.reduce((a, b) => ((b.height ?? 0) < (a.height ?? 0) ? b : a));
 }
 
 /**
- * The soundtrack that goes with a variant: its group's default, as every
- * player picks when nobody has asked for another. Null when the variant names
- * no group, which means its sound (if any) is in its own pieces.
+ * The audio rendition for a variant: its group's DEFAULT, else AUTOSELECT,
+ * else the first. Null when the variant names no group, which means its sound
+ * (if any) is in its own pieces.
  */
 export function audioFor(master: MasterPlaylist, variant: Variant): Rendition | null {
 	if (!variant.audioGroup) return null;

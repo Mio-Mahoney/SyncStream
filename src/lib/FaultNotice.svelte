@@ -1,17 +1,5 @@
 <script lang="ts">
-	/**
-	 * One fault, rendered the one way.
-	 *
-	 * Every failure a person reads in this app arrives as a `Fault` (see
-	 * protocol/control): a cause, a sentence about it, and what to do if there
-	 * is anything. This is the only place that shape is turned into markup, so
-	 * a picker rejection, a guest's "that won't play here" and a failed film
-	 * switch all read alike, and a test can find any of them by `data-fault`.
-	 *
-	 * `lead` is the sentence that puts the fault in context for this reader -
-	 * "Couldn't switch to X." - when the detail alone, written for whoever owns
-	 * the failed thing, would land without a subject.
-	 */
+	/** The only place a `Fault` becomes markup. Tests find any fault by `data-fault`. */
 	import type { Fault } from '$lib/protocol/control';
 
 	let {
@@ -21,8 +9,9 @@
 		testid = 'fault'
 	}: {
 		fault: Fault;
+		/** A sentence that gives the detail a subject, e.g. "Couldn't switch to X." */
 		lead?: string;
-		/** A note about something that did not happen is quieter than something broken. */
+		/** `note` is quieter: something that did not happen, rather than something broken. */
 		tone?: 'error' | 'note';
 		testid?: string;
 	} = $props();

@@ -1,24 +1,6 @@
 /**
- * File probe and tier classification (PLAN.md 4.3, 4.4, 4.8; Phase 2).
- *
- * Runs on file select, before anything else, and answers one question: what
- * would this browser have to do to this file in order to stream it?
- *
- * Two rules shape everything below.
- *
- * Never read the whole file. The moov is located by following mp4box's
- * `nextParsePosition` over byte ranges of the source (bytes.ts: the host's
- * disk, or a link). That is the inversion the rebuild exists for (PLAN.md 3),
- * and it starts here because the probe is the first thing that touches the
- * file.
- *
- * Never assume a capability. PLAN.md 4.4 assumes AC-3/E-AC-3/DTS can always be
- * rescued through `AudioDecoder`; that is optimistic. A browser ships one set
- * of audio decoders, and WebCodecs draws from the same set MSE does, so a
- * browser with no AC-3 decoder has no AC-3 decoder for us either. PLAN.md 4.8
- * is the tiebreaker: feature-detect, then say what is actually true. Hence a
- * file whose only defect is AC-3 audio may be tier 'transcode' on one machine
- * and tier 'reject' on the next, and both answers are correct.
+ * File probe and tier classification: what would this browser have to do to a
+ * file to stream it? Reads the moov by byte range, never the whole file.
  */
 
 import { createFile, MP4BoxBuffer } from 'mp4box';
@@ -39,22 +21,22 @@ import type {
 const PROBE_CHUNK_BYTES = 1024 * 1024;
 
 /**
- * Tail windows for the fallback path, growing because a two-hour movie's sample
- * tables run to tens of megabytes and a 2MB window would land inside the moov
- * rather than at its start.
+ * Tail windows for the fallback path. They grow because a long film's sample
+ * tables run to tens of megabytes, and a small window would land inside the
+ * moov rather than at its start.
  */
 const TAIL_WINDOWS_BYTES = [2, 8, 32].map((mb) => mb * 1024 * 1024);
 
-/** A malformed file must terminate the parse loop, not spin it. */
+/** Bounds the parse loop on a malformed file. */
 const MAX_APPENDS = 64;
 
-/** PLAN.md 4.5: H.264 Main@4.2 is what every encoded rung is made of. */
+/** H.264 Main@4.2, the encode the capability probe asks about. */
 const TRANSCODE_VIDEO_CODEC = 'avc1.4d402a';
 
-/** PLAN.md 4.4: the one audio codec we ever encode to. */
+/** The one audio codec we encode to. */
 const TRANSCODE_AUDIO_CODEC = 'mp4a.40.2';
 
-/** Mirrors LADDER rung 1 (PLAN.md 4.5): the encode we must be able to run. */
+/** Mirrors LADDER rung 1: the encode the host must be able to run. */
 const VIDEO_ENCODE_PROBE: VideoEncoderConfig = {
 	codec: TRANSCODE_VIDEO_CODEC,
 	width: 1280,
@@ -70,7 +52,7 @@ const AUDIO_ENCODE_PROBE: AudioEncoderConfig = {
 	bitrate: 128_000
 };
 
-/** Baselines for the Capabilities flags: can WebCodecs handle what we emit? */
+/** Baselines for the Capabilities flags. */
 const VIDEO_DECODE_PROBE: VideoDecoderConfig = {
 	codec: 'avc1.640028',
 	codedWidth: 1920,
@@ -83,10 +65,7 @@ const AUDIO_DECODE_PROBE: AudioDecoderConfig = {
 	numberOfChannels: 2
 };
 
-/**
- * WebCodecs decoder descriptions live in these boxes, and in every case the
- * box payload *is* the description the codec registration asks for.
- */
+/** The payload of each of these boxes is the WebCodecs decoder description. */
 const VIDEO_CONFIG_BOXES = ['avcC', 'hvcC', 'av1C', 'vpcC', 'vvcC'];
 
 /** ISO 14496-1 descriptor tags. mp4box parses the esds tree but exports no type for it. */
@@ -94,7 +73,7 @@ const DECODER_CONFIG_DESCR_TAG = 0x04;
 const DEC_SPECIFIC_INFO_TAG = 0x05;
 
 // ---------------------------------------------------------------------------
-// Capabilities (PLAN.md 4.8)
+// Capabilities
 // ---------------------------------------------------------------------------
 
 type TypeSupportChecker = { isTypeSupported(type: string): boolean };
@@ -108,18 +87,12 @@ function typeSupportChecker(name: string): TypeSupportChecker | null {
 	return ctor && typeof ctor.isTypeSupported === 'function' ? ctor : null;
 }
 
-/**
- * MediaSource where it exists, ManagedMediaSource where it does not (iPhone
- * Safari ships only the latter). Both answer the same question identically.
- */
+/** ManagedMediaSource is the fallback: iPhone Safari ships only that. */
 export function playbackChecker(): TypeSupportChecker | null {
 	return typeSupportChecker('MediaSource') ?? typeSupportChecker('ManagedMediaSource');
 }
 
-/**
- * `isConfigSupported` rejects with TypeError on a codec string it cannot even
- * parse, which is a "no" wearing a different hat. Treat both the same.
- */
+/** `isConfigSupported` rejects with TypeError on a codec string it cannot parse: also a no. */
 async function isSupported(probe: () => Promise<{ supported?: boolean }>): Promise<boolean> {
 	try {
 		return (await probe()).supported === true;
@@ -174,8 +147,7 @@ function append(iso: ISOFile, buf: MP4BoxBuffer): number | undefined {
 }
 
 function newIsoFile(): { iso: ISOFile; getInfo: () => Movie | null } {
-	// keepMdatData=false: the probe must never retain sample payload. Skipping a
-	// 4GB mdat is the entire point.
+	// keepMdatData=false: the probe never retains sample payload.
 	const iso = createFile(false);
 	let info: Movie | null = null;
 	iso.onReady = (i) => {
@@ -186,9 +158,8 @@ function newIsoFile(): { iso: ISOFile; getInfo: () => Movie | null } {
 
 /**
  * Streams from byte 0, following `nextParsePosition`. On a moov-at-end file
- * mp4box reports the offset just past the mdat it cannot buffer, so this walks
- * straight from the ftyp to the trailing moov and reads neither the payload in
- * between nor anything it does not need.
+ * mp4box reports the offset just past the mdat, so this goes from the ftyp to
+ * the trailing moov without reading the payload in between.
  */
 async function parseFromHead(file: ByteSource): Promise<ParsedFile | null> {
 	const { iso, getInfo } = newIsoFile();
@@ -202,8 +173,7 @@ async function parseFromHead(file: ByteSource): Promise<ParsedFile | null> {
 		const info = getInfo();
 		if (info) return { iso, info };
 
-		// No forward progress means mp4box cannot get further with more bytes
-		// from here: either the box chain is broken or the size fields lie.
+		// No forward progress: the box chain is broken or the size fields lie.
 		if (next === undefined || !Number.isFinite(next) || next <= pos) break;
 		pos = next;
 	}
@@ -211,19 +181,12 @@ async function parseFromHead(file: ByteSource): Promise<ParsedFile | null> {
 }
 
 /**
- * Second chance for files the head walk gives up on: hand mp4box one large
- * contiguous window at the end of the file and let it resume there.
+ * Fallback when the head walk fails: one contiguous window at the end of the
+ * file. mp4box will not start parsing unless the first buffer is at fileStart
+ * 0, so the head goes in first.
  *
- * mp4box refuses to start parsing unless the first buffer is at fileStart 0, so
- * the head still goes in first to establish the ftyp and the mdat header; the
- * window then covers wherever the parser asked to resume.
- *
- * Measured limit, so nobody expects more of this than it gives: this cannot
- * rescue a file whose mdat size field is wrong. mp4box resumes at the offset it
- * recorded from that field, so if the field lies, no set of bytes we supply is
- * at the offset it wants. Those files reject, with a message that says so. The
- * moov-at-end shape this exists to catch is in practice already handled by the
- * head walk, which jumps the mdat outright.
+ * This cannot rescue a file whose mdat size field is wrong: mp4box resumes at
+ * the offset it recorded from that field.
  */
 async function parseFromTail(file: ByteSource, windowBytes: number): Promise<ParsedFile | null> {
 	const { iso, getInfo } = newIsoFile();
@@ -270,9 +233,8 @@ function childBox(parent: Box, types: string[]): Box | undefined {
 }
 
 /**
- * Reads a box's payload straight back off the source. `start` is an absolute file
- * offset in every parse path above, so this is exact for any container layout
- * and does not depend on mp4box having a writer for the box in question.
+ * Reads a box's payload back off the source. `start` is an absolute file
+ * offset in every parse path, so this works for boxes mp4box has no writer for.
  */
 async function boxPayload(file: ByteSource, box: Box): Promise<Uint8Array | undefined> {
 	const { start, hdr_size: hdr, size } = box;
@@ -292,14 +254,9 @@ type EsdsBox = Box & { esd?: DescriptorNode };
 
 /**
  * The esds usually hangs off the sample entry, but QuickTime-derived files
- * nest it one level down inside a `wave` box. That is not an exotic shape:
- * ffmpeg's `mov` muxer writes it, so does Final Cut, so do plenty of cameras.
- *
- * mp4box's own codec-string logic reads `this.esds ?? this.wave?.esds`, which
- * is why such a file still reports `mp4a.40.2`. Looking only at direct children
- * therefore produces the contradiction rather than an honest gap: a codec
- * string that proves an esds was parsed, next to a description claiming there
- * is none. Match mp4box's lookup so the two agree.
+ * (ffmpeg's `mov` muxer, Final Cut, many cameras) nest it inside a `wave` box.
+ * mp4box's codec string reads `esds ?? wave?.esds`; this matches that lookup
+ * so the codec string and the description agree.
  */
 function findEsds(entry: SampleEntry): EsdsBox | undefined {
 	const direct = childBox(entry, ['esds']);
@@ -320,12 +277,10 @@ async function videoDescription(
 }
 
 /**
- * AAC's WebCodecs description is the AudioSpecificConfig, which is buried in
- * the esds descriptor tree rather than being the esds payload itself. Codecs
- * without an esds (Opus, FLAC) get no description: their registrations expect
- * a specific header we would have to synthesise, and a wrong description fails
- * louder and later than no description at all. The transcoder can recover one
- * from the init segment if it ever needs it.
+ * AAC's WebCodecs description is the AudioSpecificConfig, inside the esds
+ * descriptor tree. Codecs without an esds (Opus, FLAC) get no description:
+ * their registrations expect a specific header that would have to be
+ * synthesised.
  */
 async function audioDescription(iso: ISOFile, trackId: number): Promise<Uint8Array | undefined> {
 	const entry = sampleEntry(iso, trackId);
@@ -344,12 +299,9 @@ function trackDurationSec(t: Mp4Track): number {
 
 /**
  * The longest span with no sync sample to cut at: sync-to-sync, plus the tail
- * from the last sync sample to the end of the track. Segmentation cuts only at
- * sync samples (source.ts planByRap), so this is the widest segment the file
- * can force onto the grid every representation shares. `is_sync` is mp4box's
- * parse of stss, and it is true for every sample when the track has none --
- * an all-intra track, whose widest gap is a single frame. Pure moov
- * arithmetic: nothing here reads the payload.
+ * from the last sync sample to the end of the track. `is_sync` is mp4box's
+ * parse of stss, and is true for every sample when the track has none
+ * (all-intra).
  */
 function maxRapGapSec(iso: ISOFile, trackId: number): number {
 	const trak = iso.getTrackById(trackId);
@@ -369,7 +321,7 @@ function maxRapGapSec(iso: ISOFile, trackId: number): number {
 	return maxTicks / timescale;
 }
 
-/** Average, not nominal: VFR files have no nominal rate and this is what they are. */
+/** Average, not nominal: VFR files have no nominal rate. */
 function trackFps(t: Mp4Track): number {
 	const sec = (t.samples_duration || t.duration || 0) / (t.timescale || 1);
 	if (!(sec > 0) || !t.nb_samples) return 0;
@@ -415,26 +367,17 @@ async function audioTrackInfo(iso: ISOFile, t: Mp4Track): Promise<AudioTrackInfo
 }
 
 // ---------------------------------------------------------------------------
-// Classification (PLAN.md 4.3, 4.8)
+// Classification
 // ---------------------------------------------------------------------------
 
 /**
- * The widest keyframe gap a file may have and still stream. Segments target
- * 4s (PLAN.md 4.1); a 30s gap is already a segment an order of magnitude too
- * large, one whole fetch and one seek target for half a minute of film.
- *
- * Past this, no tier helps. Transcoding cannot rescue the file: every
- * representation shares rep 0's segment grid (types.ts TrackIndex -- the CMAF
- * contract that makes rung switching work), so encoded rungs inherit the same
- * giant segments, keyframe-dense on the inside but still one fetch and one
- * seek target apiece. Re-gridding a transcode would mean cutting rep 0
- * mid-GOP and prerolling the decoder from the previous sync sample, which on
- * exactly the file this guards against means decoding from the start of the
- * movie. So the honest verdict is a reject that names the cause.
+ * The widest keyframe gap a file may have and still stream. Transcoding cannot
+ * rescue a file past this: every representation shares rep 0's segment grid
+ * (types.ts TrackIndex), so encoded rungs inherit the same giant segments, and
+ * re-gridding would mean cutting rep 0 mid-GOP.
  */
 const MAX_RAP_GAP_SEC = 30;
 
-/** Why a sparse-keyframe file cannot stream, naming the measured gap. */
 function sparseKeyframeReason(video: VideoTrackInfo): string {
 	const gap = Math.round(video.maxRapGapSec);
 	return (
@@ -478,7 +421,7 @@ async function isDecodable(info: TrackInfo): Promise<boolean> {
 	);
 }
 
-/** MPEG-4 object type indications that turn up in real remuxes (ISO 14496-1). */
+/** MPEG-4 object type indications (ISO 14496-1). */
 function mp4aLabel(oti: string | undefined): string {
 	switch ((oti ?? '').toLowerCase()) {
 		case '40':
@@ -503,10 +446,7 @@ function mp4aLabel(oti: string | undefined): string {
 	}
 }
 
-/**
- * Plain-language codec names. Every rejection message has to name the real
- * cause, and `hvc1.2.4.L153.B0` names nothing to the person holding the file.
- */
+/** Plain-language codec names for rejection messages. */
 function codecLabel(codec: string): string {
 	const parts = codec.split('.');
 	switch (parts[0].toLowerCase()) {
@@ -561,9 +501,10 @@ function codecLabel(codec: string): string {
 type Verdict = { action: TrackAction; reason: string | null };
 
 /**
- * PLAN.md 4.3's three tiers, per track. `reason` is set only when the track is
- * unrecoverable, and it says which of the three possible causes it actually
- * was: no decoder, no WebCodecs at all, or no encoder to convert into.
+ * `reason` is set only when the track is unrecoverable, and names the cause:
+ * no WebCodecs, no decoder, or no encoder. WebCodecs draws on the same
+ * decoders MSE does, so a file can be 'transcode' on one machine and 'reject'
+ * on the next.
  */
 async function classifyTrack(
 	info: TrackInfo,
@@ -625,7 +566,7 @@ function directReason(video: VideoTrackInfo | null, audio: AudioTrackInfo | null
 }
 
 // ---------------------------------------------------------------------------
-// Container sniffing, so a rejection can say what the file actually is
+// Container sniffing
 // ---------------------------------------------------------------------------
 
 function fourcc(bytes: Uint8Array, offset: number): string {
@@ -653,16 +594,15 @@ async function sniffContainer(file: ByteSource): Promise<Container> {
 	if (fourcc(head, 0) === 'RIFF' && fourcc(head, 8) === 'AVI ') return 'avi';
 	if (fourcc(head, 0) === 'OggS') return 'ogg';
 	if (fourcc(head, 0).slice(0, 3) === 'FLV') return 'flv';
-	// An HLS playlist someone saved and opened as a file. A link to one is read
-	// as a stream (remote.ts decides that before the probe is asked); off disk
-	// it is text naming other files, none of which came with it.
+	// An HLS playlist saved and opened as a file. A link to one is read as a
+	// stream instead; remote.ts decides that before the probe is asked.
 	if (new TextDecoder().decode(head.subarray(0, 7)) === '#EXTM3U') return 'playlist';
 	return 'unknown';
 }
 
 const REMUX_HINT = 'Remux it to MP4 first: ffmpeg -i input -c copy output.mp4';
 
-/** A rejection the container alone decides: what it is, and what to do. */
+/** A rejection the container alone decides. */
 function unreadable(container: Container): { code: FaultCode; reason: string; remedy?: string } {
 	switch (container) {
 		case 'mp4':
@@ -706,12 +646,9 @@ function unreadable(container: Container): { code: FaultCode; reason: string; re
 }
 
 /**
- * An MP4 that is already fragmented (fMP4/CMAF: `-movflags frag_keyframe`, a
- * recorded MSE stream, a DASH segment file). Its sample table is spread across
- * the moofs, so there is no complete index to plan a segment grid from without
- * reading the whole file - the one thing the origin exists not to do. It used
- * to pass the probe as `direct` and fail inside the origin with an internal
- * string, after the previous film had already been torn down.
+ * An already fragmented MP4 (fMP4/CMAF). Its sample table is spread across the
+ * moofs, so there is no complete index to plan a segment grid from without
+ * reading the whole file.
  */
 const FRAGMENTED: { code: FaultCode; reason: string; remedy: string } = {
 	code: 'container',
@@ -748,11 +685,10 @@ function rejected(
 export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 	const capabilities = await detectCapabilities();
 
-	// Sniff before parsing. A positively identified non-MP4 container will not
-	// parse no matter how much of it we read, and the parse attempts below would
-	// pull ~40MB off disk to reach the same conclusion. 'unknown' still gets a
-	// parse attempt: an old QuickTime file with an unusual first atom is better
-	// answered by the parser than by a magic-number guess.
+	// Sniff before parsing: a positively identified non-MP4 container will never
+	// parse, and the attempts below would read every tail window to find that
+	// out. 'unknown' still gets a parse attempt, e.g. an old QuickTime file with
+	// an unusual first atom.
 	const container = await sniffContainer(file);
 	if (container !== 'mp4' && container !== 'unknown') {
 		const u = unreadable(container);
@@ -773,9 +709,7 @@ export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 		return { ...result, brands };
 	}
 
-	// The first of each. PLAN.md 4.5 has one video and one audio representation;
-	// alternate language or commentary tracks are not in scope and picking the
-	// first is the same choice every player makes by default.
+	// One video and one audio representation: the first track of each kind.
 	const videoSrc = info.videoTracks?.[0];
 	const audioSrc = info.audioTracks?.[0];
 
@@ -788,7 +722,7 @@ export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 	return judgeTracks({ video, audio, durationSec, brands }, capabilities);
 }
 
-/** What a film's tracks are, before anyone has said whether they can be played. */
+/** What a film's tracks are, before they are judged. */
 export type TrackFacts = {
 	video: VideoTrackInfo | null;
 	audio: AudioTrackInfo | null;
@@ -798,11 +732,9 @@ export type TrackFacts = {
 
 /**
  * The verdict on a film's tracks: play them as they are, convert them, or
- * refuse, and in every case why. Separate from the reading because there is
- * more than one way to come by the facts - a file's moov says all of them, and
- * a stream that arrives already cut (hls-source.ts) says them across an init
- * segment, its first media segment and its playlist - and one verdict to reach
- * whichever it was.
+ * refuse, and why. Separate from `probeFile` because a stream (hls-source.ts)
+ * gathers the same facts from an init segment, its first media segment and its
+ * playlist.
  */
 export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Promise<ProbeResult> {
 	const capabilities = known ?? (await detectCapabilities());
@@ -838,11 +770,8 @@ export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Prom
 		(r): r is string => r !== null
 	);
 
-	// Sparse keyframes block every tier, whatever the codecs said: the segment
-	// grid is shared by all representations, so neither passthrough nor
-	// transcode can produce a seekable stream from a single-GOP file (see
-	// MAX_RAP_GAP_SEC). Checked after the codec verdicts so a file that is
-	// wrong twice is told both truths.
+	// Sparse keyframes block every tier (see MAX_RAP_GAP_SEC). Checked after the
+	// codec verdicts so a file with both problems is told both.
 	if (video && video.maxRapGapSec > MAX_RAP_GAP_SEC) {
 		blockers.push(sparseKeyframeReason(video));
 	}
@@ -853,9 +782,7 @@ export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Prom
 	if (blockers.length > 0) {
 		tier = 'reject';
 		reason = blockers.join(' ');
-		// A codec nobody here can decode is the common case; keyframes are the
-		// rarer and more specific one, and a file that is wrong both ways is
-		// told both truths but coded by the one it must fix first.
+		// With both problems the code is the more specific one, keyframes.
 		code = video && video.maxRapGapSec > MAX_RAP_GAP_SEC ? 'keyframes' : 'codec';
 	} else if (videoVerdict.action === 'transcode' || audioVerdict.action === 'transcode') {
 		tier = 'transcode';
@@ -892,9 +819,9 @@ export type InitTracks = {
 
 /**
  * Reads an init segment (ftyp + moov, no samples) the way `probeFile` reads a
- * file's moov. Everything a sample table would have said - duration, frame
- * rate, keyframe spacing, bitrate - comes back as zero, and is the caller's to
- * fill in from wherever the stream keeps it. Null when the bytes hold no moov.
+ * file's moov. What a sample table would have said (duration, frame rate,
+ * keyframe spacing, bitrate) comes back as zero for the caller to fill in.
+ * Null when the bytes hold no moov.
  */
 export async function readInit(init: Uint8Array): Promise<InitTracks | null> {
 	const { iso, getInfo } = newIsoFile();
@@ -914,11 +841,8 @@ export async function readInit(init: Uint8Array): Promise<InitTracks | null> {
 }
 
 /**
- * PLAN.md 4.3 sequencing. The probe classifies honestly in Phase 2 but the
- * transcoder lands in Phase 4, so the UI needs to distinguish "we will convert
- * this" from "we could convert this, and that code does not exist yet". Neither
- * is "unsupported", which is what a user would otherwise be told about a file
- * that is perfectly fine.
+ * `p.reason`, except that a transcode-tier file's message depends on whether
+ * the transcoder is available.
  */
 export function tierMessage(p: ProbeResult, transcoderAvailable: boolean): string {
 	if (p.tier !== 'transcode') return p.reason;

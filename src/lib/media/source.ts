@@ -1,48 +1,14 @@
 /**
- * Host origin: CMAF segments cut from the host's film on demand (PLAN.md 3,
- * 4.1, Phase 2). This is the inversion the whole plan rests on -- the host
- * serves byte ranges of a file it never reads whole, off its own disk or off a
- * link (bytes.ts), and nothing below can tell which.
+ * Rep 0: CMAF segments cut on demand from a film the host never reads whole.
  *
- * Rep 0 (native passthrough) only. The Phase 4 ladder consumes these segments
- * as its encoder input, so the output has to be well-formed fMP4.
+ * mp4box's `onSegment` is not used for media segments: it cuts on a
+ * sample-count grid ANDed with the RAP table, and `seek()` shifts where later
+ * cuts fall, so its boundaries are not addressable. Cut points are planned
+ * here from the sample table and each segment is built with `createFragment`,
+ * so segment N is a pure function of N. The sample table also gives its byte
+ * range, so only that range is read.
  *
- * Approach, and why it is not the obvious one:
- *
- * mp4box's documented segmentation path is `setSegmentOptions({ nbSamples })` +
- * `initializeSegmentation()` + `onSegment()`. We use the first two for init
- * segments and deliberately do NOT use `onSegment` for media segments, because
- * its boundaries are not addressable:
- *
- *  - It cuts where `sampleNum % nb_samples === 0 && sample.is_sync`, an
- *    absolute grid ANDed with the RAP table. There is no nbSamples that lands
- *    that grid on a chosen set of sync samples, so the boundaries are whatever
- *    falls out rather than what the index says.
- *  - `seek()` resets each track's `lastSegmentSampleNumber`, which feeds the
- *    "segment overdue" rule. So segment N reached by seeking has different
- *    boundaries than segment N reached by playing forward. An index that
- *    disagrees with the bytes is worse than no index.
- *  - mp4box 2.x refuses `setSegmentOptions` for a second track whose nbSamples
- *    differs from the first, so a video grid derived from fps and an audio grid
- *    derived from sample rate cannot coexist anyway.
- *
- * So we plan the cut points ourselves off the sample table and call
- * `createFragment(trackId, startSample, endSample)` -- which is the primitive
- * `processSamples` calls underneath, so we are on the same code path, just
- * deciding the boundaries instead of discovering them. That buys exact CMAF
- * alignment (PLAN.md 4.1), audio that tracks the video boundaries, and true
- * random access: segment N is a pure function of N.
- *
- * Random access without re-scanning: the moov's sample table gives every
- * sample's byte offset and size, so a segment's byte range is known before we
- * read anything. We read exactly that range and hand it to the parser, rather
- * than seeking and feeding until the wanted segment falls out.
- *
- * Memory (the hard 500MB-for-2GB budget): nothing retains the file. Per
- * extraction we hold one segment's byte ranges, and we drop them and release
- * the sample data as soon as the fragment is written. The one unavoidable
- * resident cost is the parsed sample table itself, which is the moov, which is
- * the price of admission for seeking at all.
+ * Nothing retains the file. The parsed sample table is the one resident cost.
  */
 
 import {
@@ -76,10 +42,8 @@ const TAIL_START_BYTES = 2 * 1024 * 1024;
 const TAIL_MAX_BYTES = 64 * 1024 * 1024;
 
 /**
- * Samples inside a segment are contiguous in a sanely interleaved file, but the
- * other track's bytes sit between them. Merging spans separated by less than
- * this turns a segment into one or two sequential reads instead of hundreds of
- * tiny ones; larger holes are worth skipping rather than reading through.
+ * Sample spans closer together than this are merged into one read: the other
+ * track's bytes sit between a segment's samples. Larger holes are skipped.
  */
 const READ_GAP_TOLERANCE = 256 * 1024;
 
@@ -95,14 +59,14 @@ export type Source = {
 	close(): void;
 };
 
-/** Inclusive sample range. One segment. */
+/** Inclusive sample range for one segment. */
 type SegPlan = { start: number; end: number };
 
 function fourcc(bytes: Uint8Array, at: number): string {
 	return String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
 }
 
-/** Boxes that contain other boxes, which a `trun` can only be reached through. */
+/** Container boxes on the path to a `trun`. */
 const TRUN_PARENTS = new Set(['moof', 'traf']);
 const TRUN_FLAG_CTS = 0x000800;
 const TRUN_FLAG_DATA_OFFSET = 0x000001;
@@ -112,18 +76,13 @@ const TRUN_FLAG_SIZE = 0x000200;
 const TRUN_FLAG_FLAGS = 0x000400;
 
 /**
- * Marks every `trun` that carries a negative composition offset as version 1.
+ * Marks every `trun` that carries a negative composition offset as version 1,
+ * in place.
  *
  * mp4box's `createFragment` writes `sample_composition_time_offset` as the
- * signed difference `cts - dts` whatever the source's `ctts` version was, but
- * always stamps the box version 0, under which the field is unsigned. The
- * written bytes are already two's complement, so a reader honouring version 1
- * reads -512 as -512; under version 0 it reads 4294966784 and the guest's
- * decoder is handed a frame four hundred thousand seconds late. Files with
- * `ctts` v1 (ffmpeg `-movflags negative_cts_offsets`, some GPAC output) are
- * exactly the ones with negative offsets, and they play fine off disk on the
- * host - only the fragments guests consume were wrong. The fix is one byte per
- * affected trun, done in place on the fragment just written.
+ * signed `cts - dts` but always stamps the box version 0, under which the
+ * field is unsigned. Sources with `ctts` v1 (ffmpeg `-movflags
+ * negative_cts_offsets`, some GPAC output) have negative offsets.
  */
 export function fixTrunVersions(bytes: Uint8Array): Uint8Array {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -134,8 +93,7 @@ export function fixTrunVersions(bytes: Uint8Array): Uint8Array {
 			const type = fourcc(bytes, at + 4);
 			let header = 8;
 			if (size === 1) {
-				// 64-bit largesize. Nothing we write is that big, but a box that
-				// claims it must still be stepped over correctly.
+				// 64-bit largesize.
 				size = Number(view.getBigUint64(at + 8));
 				header = 16;
 			} else if (size === 0) {
@@ -184,11 +142,7 @@ type TrackState = {
 	init: Uint8Array;
 };
 
-/**
- * Serializes extraction. The parser holds mutable per-track cursors and a
- * shared buffer list, so two overlapping extractions would interleave reads
- * into each other's state.
- */
+/** Serializes extraction: the parser holds mutable per-track cursors and a shared buffer list. */
 class Mutex {
 	#tail: Promise<unknown> = Promise.resolve();
 
@@ -205,9 +159,8 @@ class Mutex {
 
 /**
  * Walks boxes until the moov is parsed. Following the parser's returned
- * position makes a moov-at-end file cost two small reads rather than a scan:
- * once the mdat header is parsed its size is known, so the next parse position
- * is already past it.
+ * position skips the mdat of a moov-at-end file: once the mdat header is
+ * parsed, the next parse position is already past it.
  */
 async function readMoov(file: ByteSource, iso: ISOFile): Promise<Movie> {
 	let info: Movie | undefined;
@@ -228,10 +181,9 @@ async function readMoov(file: ByteSource, iso: ISOFile): Promise<Movie> {
 		pos = next !== undefined && next > pos ? next : end;
 	}
 
-	// Files whose mdat size is bogus, or zero meaning "to EOF", never yield a
-	// parse position that lands on the trailing moov. Walk the tail back
-	// instead. The head read already covered offset 0, so the parser still has
-	// the first buffer it needs to stay initialized.
+	// A bogus mdat size, or zero meaning "to EOF", never yields a parse position
+	// on the trailing moov, so walk the tail back instead. The parser already
+	// has the buffer at offset 0 that it needs to stay initialized.
 	for (let want = TAIL_START_BYTES; want < file.size * 2 && want <= TAIL_MAX_BYTES; want *= 2) {
 		const start = Math.max(0, file.size - want);
 		const buf = await file.read(start, file.size);
@@ -246,17 +198,10 @@ async function readMoov(file: ByteSource, iso: ISOFile): Promise<Movie> {
 }
 
 /**
- * Cuts video at sync samples near the target. Taking the first RAP at or after
- * the target keeps every segment at least SEGMENT_TARGET_SEC; snapping to the
- * nearest RAP instead would emit runt segments on long-GOP files, and a runt
- * segment is a wasted round trip.
- *
- * A file with very sparse keyframes gets correspondingly long segments. That is
- * the honest outcome for passthrough: cutting mid-GOP to hit a size target
- * would break seeking and rung switching, which is exactly what PLAN.md 4.1
- * forbids. Phase 4's transcode path cannot fix such a file either -- encoded
- * rungs share this grid -- so the probe rejects it before it gets here once
- * the gap passes MAX_RAP_GAP_SEC (probe.ts).
+ * Cuts video at the first sync sample at or after each target, so segments run
+ * at least SEGMENT_TARGET_SEC; snapping to the nearest sync sample would emit
+ * runts on long-GOP files. Never cuts mid-GOP, so sparse keyframes give long
+ * segments (the probe rejects a gap past MAX_RAP_GAP_SEC).
  */
 function planByRap(samples: Sample[], targetTicks: number): SegPlan[] {
 	const plans: SegPlan[] = [];
@@ -283,8 +228,7 @@ function planByRap(samples: Sample[], targetTicks: number): SegPlan[] {
 
 /**
  * Cuts a track at the given decode times, snapping to the first sample at or
- * after each one. Audio frames are ~23ms, so audio lands within one frame of
- * the video boundary, which is as close as the frame grid allows.
+ * after each one. Audio lands within one frame of the video boundary.
  */
 function planBySplits(samples: Sample[], splits: number[]): SegPlan[] {
 	const plans: SegPlan[] = [];
@@ -309,10 +253,8 @@ function planBySplits(samples: Sample[], splits: number[]): SegPlan[] {
 }
 
 /**
- * Where the last frame to be *shown* ends, in media time. Not `sampleEnd`,
- * which is where the last one to be *decoded* does: with B-frames those are
- * different samples, and the presentation runs on past the final decode time
- * by the reorder delay.
+ * Where the last frame shown ends, in media time. With B-frames this is past
+ * `sampleEnd`, where the last frame decoded ends, by the reorder delay.
  */
 function presentationEnd(samples: Sample[]): number {
 	let end = 0;
@@ -327,24 +269,17 @@ function sampleEnd(samples: Sample[]): number {
 
 type Edit = { offset: number; durationSec: number | null };
 
-/** A track with no edit list: nothing to honour, and nothing to take out. */
 const NO_EDIT: Edit = { offset: 0, durationSec: null };
 
 /**
- * What a track's edit list asks of a player, reduced to the one shape worth
- * honouring: "start `offset` in, and play for this long".
+ * A track's edit list reduced to "start `offset` in, and play for this long":
+ * optional leading empty edits (a track that starts late) followed by a single
+ * media edit at rate 1. That covers B-frame reorder delay, AAC priming and a
+ * trim made without re-encoding.
  *
- * That is every edit list an encoder or a trim tool writes in practice - the
- * few frames of B-frame reorder delay or AAC priming on nearly every file,
- * and the whole trim on a file cut without re-encoding. A leading empty edit
- * (a track that starts late) is folded in where it can be: it moves the start
- * the other way, and a start before the first sample is not something a
- * presentationTimeOffset can state, so that case reads as no offset.
- *
- * Anything else - several media edits, a rate other than 1 - is a timeline
- * that a segment index cannot express at all. That is `null`, which is not the
- * same answer as "no edit": the caller leaves such a track's edit list where
- * it found it, so a browser that reads edit lists still can.
+ * Null means a timeline a segment index cannot express: several media edits,
+ * a rate other than 1, or a start before the first sample. That is not "no
+ * edit": the caller leaves such a track's edit list in its init segment.
  */
 function readEdit(trak: NonNullable<Trak>, movieTimescale: number): Edit | null {
 	const entries = trak.edts?.elst?.entries ?? [];
@@ -370,29 +305,20 @@ function readEdit(trak: NonNullable<Trak>, movieTimescale: number): Edit | null 
 }
 
 /**
- * How far before the edit's start the stream has to begin, in the track's own
- * units, so that the frame the edit starts on can be decoded at all.
+ * How far before the edit's start the stream has to begin, in track units.
  *
- * An edit may start anywhere, and a decoder can only start at a keyframe.
- * A <video> playing the file deals with that itself: it decodes from the
- * keyframe and shows nothing until the edit's start. A segmented stream has
- * no such option - everything before the start of its timeline is discarded
- * on append, and a discarded keyframe takes its whole GOP with it, so a film
- * whose edit begins two frames in loses its first ten seconds of picture.
- * (That is not hypothetical: it is how an x265 Blu-ray rip is laid out, and
- * it is what a browser that applies the edit list itself was doing to it.)
- *
- * So the stream's timeline starts at the keyframe instead, this much earlier
- * than the host's, and the host accounts for the difference (`leadInSec`).
- * Zero on most files, where the edit starts exactly on the first frame.
+ * An edit may start mid-GOP. A segmented stream discards everything before the
+ * start of its timeline on append, and a discarded keyframe takes its GOP with
+ * it, so the timeline starts at the keyframe instead and the host accounts for
+ * the difference (`leadInSec`). Zero when the edit starts on a keyframe.
  */
 function leadIn(samples: Sample[], offset: number): number {
 	let keyframe = -1;
 	for (const s of samples) {
 		if (s.is_sync && s.cts <= offset && s.cts > keyframe) keyframe = s.cts;
 	}
-	// No keyframe at or before the start means the track simply begins late,
-	// and there is nothing ahead of the edit to keep.
+	// No keyframe at or before the start: the track begins late, and there is
+	// nothing ahead of the edit to keep.
 	return keyframe < 0 ? 0 : offset - keyframe;
 }
 
@@ -420,17 +346,12 @@ function childBoxes(
 }
 
 /**
- * Takes the edit list out of an init segment, by retitling its box `free`.
+ * Takes the edit list out of an init segment by retitling its box `free`, so
+ * no size field in the moov has to change.
  *
- * The edit is stated once, in the manifest, as a presentationTimeOffset. Left
- * in the init segment as well it is applied twice on a browser whose MSE reads
- * edit lists (Chromium's does) and once on a browser whose MSE does not, and
- * neither total is something the manifest can be written to match. Without it
- * every browser sees the same raw sample times and the manifest alone says
- * where zero is - which is also all the encoded rungs ever had, since their
- * init segments are built from scratch and never carried an edit.
- *
- * Retitled rather than removed so no size field in the moov has to change.
+ * The edit is stated once, as the manifest's presentationTimeOffset. Left in
+ * the init segment too, it would be applied twice where MSE reads edit lists
+ * (Chromium) and once where it does not.
  */
 export function withoutEditList(init: Uint8Array): Uint8Array {
 	const out = init.slice();
@@ -471,9 +392,8 @@ function buildIndex(
 }
 
 /**
- * Byte ranges covering samples [from, to]. Offsets ascend within a track in
- * every sane file, but we sort rather than assume: a mangled stsc/stco pairing
- * must produce a short read we notice, not silent corruption.
+ * Byte ranges covering samples [from, to], merged across small gaps. Sorted,
+ * not assumed ascending: a mangled stsc/stco pairing must not corrupt silently.
  */
 function readRanges(samples: Sample[], from: number, to: number): { start: number; end: number }[] {
 	const spans: { start: number; end: number }[] = [];
@@ -499,9 +419,6 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 	const info = await readMoov(file, iso);
 
 	if (info.isFragmented) {
-		// A fragmented input builds its sample table from moofs as they arrive,
-		// so there is no complete index to plan against without reading the
-		// whole file -- the one thing this module exists not to do.
 		throw new Error(
 			'source: this file is already fragmented (fMP4), which the passthrough origin cannot index'
 		);
@@ -525,13 +442,12 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 		throw new Error('source: the audio track has an empty sample table');
 	}
 
-	// Read before segmentation for the same reason the plans are made first:
-	// what initializeSegmentation() leaves of the traks is not ours to rely on.
+	// Read before initializeSegmentation(), for the same reason the plans are made first.
 	const videoEdit = videoTrak ? readEdit(videoTrak, info.timescale) : NO_EDIT;
 	const audioEdit = audioTrak ? readEdit(audioTrak, info.timescale) : NO_EDIT;
 
-	// One lead-in for the whole stream, set by whichever track has keyframes to
-	// respect: video if there is any, since every audio sample is one.
+	// One lead-in for the whole stream, set by the track with keyframes to
+	// respect: video if there is any, since every audio sample is a keyframe.
 	const leadTrak = videoTrak ?? audioTrak;
 	const leadEdit = videoTrak ? videoEdit : audioEdit;
 	const leadInSec =
@@ -539,14 +455,9 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 			? leadIn(leadTrak.samples, leadEdit.offset) / leadTrak.mdia.mdhd.timescale
 			: 0;
 
-	/**
-	 * A track's edit as the stream states it: starting `leadInSec` early, and
-	 * so running that much longer. Audio cannot always start as early as video
-	 * needs it to - it may not have that much before its own edit - and then it
-	 * starts where its samples do, which leaves it leading the picture by the
-	 * shortfall. That is tens of milliseconds on the files that do it, and the
-	 * alternative is the lost GOP.
-	 */
+	// A track's edit as the stream states it: starting `leadInSec` early, and so
+	// running that much longer. Audio may not have that much before its own edit;
+	// it then starts where its samples do and leads the picture by the shortfall.
 	const streamEdit = (edit: Edit | null, timescale: number): Edit => {
 		if (!edit) return NO_EDIT;
 		return {
@@ -555,13 +466,10 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 		};
 	};
 
-	// Plan before touching segmentation: initializeSegmentation() calls
-	// resetTables(), which strips stss and the rest of the sample tables out of
-	// the moov so the init segment does not carry them.
-	//
-	// `is_sync` on each sample is mp4box's parse of stss, and it is already true
-	// for every sample when the track has no stss -- an all-intra track where
-	// any boundary is legal, which is the behaviour we want anyway.
+	// Plan before initializeSegmentation(): it calls resetTables(), which strips
+	// stss and the rest of the sample tables out of the moov. `is_sync` is
+	// mp4box's parse of stss, and is true for every sample when the track has no
+	// stss (all-intra), where any boundary is legal.
 	const videoPlans = videoTrak
 		? planByRap(videoSamples, SEGMENT_TARGET_SEC * videoTrak.mdia.mdhd.timescale)
 		: [];
@@ -577,18 +485,11 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 				splits.push(Math.round((dts * audioTimescale) / videoTimescale));
 			}
 		}
-		// Audio outlasting the last video boundary (or a file with no video at
-		// all) keeps cutting on the plain target grid, so the tail does not
-		// become one enormous segment.
-		//
-		// A split is only worth taking if a whole segment's worth of audio follows
-		// it; otherwise the remainder just extends the last segment. Cutting on
-		// `t < audioEnd` instead splits whenever *any* audio follows, and audio
-		// routinely outruns the final video boundary by a frame or two, so the
-		// common case -- audio and video of the same length -- ended in a ~10ms
-		// segment of its own. That is a whole extra round trip and an extra
-		// timeline entry for one AAC frame, and it is the same runt that planByRap
-		// is careful not to emit on the video side.
+		// Audio that outlasts the last video boundary (or has no video) keeps
+		// cutting on the target grid. A split is taken only if a whole segment's
+		// worth of audio follows it; otherwise the remainder extends the last
+		// segment. Audio routinely outruns video by a frame or two, and that must
+		// not become a runt segment of its own.
 		const audioEnd = sampleEnd(audioSamples);
 		const step = SEGMENT_TARGET_SEC * audioTimescale;
 		for (
@@ -601,11 +502,9 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 		audioPlans = planBySplits(audioSamples, splits);
 	}
 
-	// Registering the tracks is what gives initializeSegmentation() something to
-	// emit. nbSamples is inert for us because we never call start() and drive
-	// createFragment directly, but it is still derived honestly from fps so the
-	// registration says what we mean; mp4box 2.x also requires every fragmented
-	// track to share one nbSamples, which is why audio gets the same number.
+	// Registering the tracks gives initializeSegmentation() something to emit.
+	// nbSamples is inert because start() is never called, but mp4box 2.x
+	// requires every fragmented track to share one value.
 	const fps =
 		probe.video && probe.video.fps > 0
 			? probe.video.fps
@@ -622,7 +521,7 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 		if (!found) throw new Error(`source: mp4box produced no init segment for track ${id}`);
 		return new Uint8Array(found.buffer);
 	};
-	/** The edit goes into the manifest or stays in the init segment, never both. */
+	// The edit goes into the manifest or stays in the init segment, never both.
 	const initWith = (id: number, edit: Edit | null): Uint8Array =>
 		edit ? withoutEditList(initFor(id)) : initFor(id);
 
@@ -660,8 +559,7 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 		};
 	}
 
-	// The moov is parsed into boxes now, so the bytes it came from are dead
-	// weight -- and the tail path may have read 64MB of them.
+	// The moov is parsed into boxes; drop the bytes it came from.
 	iso.stream.buffers.length = 0;
 
 	const cache = new SegmentCache(SEGMENT_CACHE_BYTES);
@@ -681,9 +579,8 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 	};
 
 	async function extract(track: Track, segIdx: number): Promise<Uint8Array> {
-		// close() empties the sample tables, and a job queued behind the mutex when
-		// it ran would otherwise index into the emptied array and surface a
-		// TypeError to the caller instead of saying the source is closed.
+		// close() empties the sample tables. A job queued behind the mutex must fail
+		// as closed rather than index into them.
 		if (closed) throw new Error('source: closed');
 
 		const state = stateFor(track);
@@ -699,46 +596,33 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 		for (let i = plan.start; i <= plan.end; i++) mdatBytes += state.samples[i].size;
 
 		try {
-			// The reads live inside the try because insertBuffer hands the parser a
-			// reference it keeps. A read that rejects part-way through a segment --
-			// the file was moved or changed under us (a NotReadableError), or the
-			// link it comes off stopped answering, both real things to survive when
-			// we are serving one film for hours -- would otherwise strand every
-			// range already inserted. Nothing addresses those
-			// bytes afterwards and nothing else clears them, so failures accumulate
-			// toward a resident copy of the whole file: the one thing this module
-			// exists not to hold.
+			// The reads are inside the try because insertBuffer hands the parser a
+			// reference it keeps. If a later read rejects (the file moved, the link
+			// stopped answering), the finally still clears the ranges already inserted.
 			for (const range of ranges) {
 				const buf = await file.read(range.start, range.end);
 				if (closed) throw new Error('source: closed while reading');
 				const mp4buf = MP4BoxBuffer.fromArrayBuffer(buf, range.start);
-				// appendBuffer would re-run the box parser over media bytes; we only
-				// need the parser to be able to find them, which is insertBuffer's job.
-				// usedBytes is what appendBuffer would have zeroed for us.
+				// appendBuffer would re-run the box parser over media bytes; insertBuffer
+				// only makes them findable. usedBytes is what appendBuffer would have zeroed.
 				mp4buf.usedBytes = 0;
 				iso.stream.insertBuffer(mp4buf);
 			}
 
-			// createMoof stamps mfhd.sequence_number from a running counter, so a
-			// segment's bytes would otherwise depend on how many fragments were
-			// built before it: segment 5 made first differs from segment 5 made
-			// after 0-4, in exactly one byte. Browsers ignore the field, but
-			// PLAN.md 3 content-addresses segments for the Phase 5 mesh, and an
-			// LRU miss must regenerate what the hit served. Pin it to the index.
+			// createMoof stamps mfhd.sequence_number from a running counter, which
+			// would make a segment's bytes depend on how many were built before it.
+			// Segments are content-addressed, and a cache miss must regenerate what the
+			// hit served, so pin it to the index.
 			iso.nextMoofNumber = segIdx;
 
-			// Hand DataStream a buffer that already fits. Left to grow on its own it
-			// doubles from zero and full-copies at every step -- five allocations
-			// and three copies of a 5MB segment, all of it garbage a moment later.
-			// The sample table already told us the exact mdat payload; the rest is
-			// a comfortable bound on moof (mfhd+tfhd+tfdt+trun is ~92 + 16 bytes
-			// per sample). Underestimating is safe: it just falls back to doubling.
+			// Presize the DataStream: left to grow, it doubles from zero and copies at
+			// every step. mdatBytes is exact; the rest bounds the moof (about 92 bytes
+			// plus 16 per sample). Underestimating is safe.
 			const capacity = 256 + 20 * (plan.end - plan.start + 1) + 8 + mdatBytes;
 
-			// tfdt.baseMediaDecodeTime comes out as the sample's absolute dts, which
-			// is what makes segment N independent of what was produced before it.
-			// The declared return type omits it, but this yields undefined when a
-			// sample's bytes are missing.
+			// tfdt.baseMediaDecodeTime is the sample's absolute dts, so segment N does
+			// not depend on what was produced before it. The declared return type omits
+			// it, but this yields undefined when a sample's bytes are missing.
 			const stream: DataStream | undefined = iso.createFragment(
 				state.trackId,
 				plan.start,
@@ -750,21 +634,13 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 					`source: ${track} segment ${segIdx} is missing sample data, so the index disagrees with the file`
 				);
 			}
-			// Slice to what was actually written rather than trusting byteLength:
-			// with spare capacity the stream reports the whole buffer, and the tail
-			// of it is uninitialized. Correct either way, since an undersized guess
-			// leaves the stream exactly full.
+			// Slice to what was written: with spare capacity the stream reports the
+			// whole buffer, and its tail is uninitialized.
 			return fixTrunVersions(new Uint8Array(stream.buffer, 0, stream.getPosition()).slice());
 		} finally {
-			// Both of these are the bounded-memory contract. releaseUsedSamples()
-			// is the usual call, but it only walks forward from lastValidSample and
-			// we are a random-access origin, so it would silently free nothing
-			// after a backwards seek. Release exactly what we allocated instead.
-			//
-			// Bounded by the live table rather than by the plan: close() may have
-			// emptied it while we were reading, and throwing out of a finally would
-			// bury the real error. There is nothing left to release in that case --
-			// dropping the samples is exactly what close() just did.
+			// releaseUsedSamples() only walks forward from lastValidSample, so it frees
+			// nothing after a backwards seek. Release exactly what this extraction
+			// allocated, bounded by the live table: close() may have emptied it.
 			for (let i = plan.start; i <= plan.end && i < state.samples.length; i++) {
 				iso.releaseSample(state.trak, i);
 			}
@@ -792,8 +668,7 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 			const hit = cache.get(key);
 			if (hit) return Promise.resolve(hit);
 
-			// Two guests asking for the same segment at once is the normal case,
-			// not an edge case: one extraction, both callers.
+			// Concurrent requests for the same segment share one extraction.
 			const pending = inflight.get(key);
 			if (pending) return pending;
 
@@ -818,9 +693,7 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 			inflight.clear();
 			iso.stream.buffers.length = 0;
 			iso.onReady = undefined;
-			// The sample tables are the only large thing left, and the traks hold
-			// them; truncating drops them without waiting for the ISOFile to become
-			// unreachable.
+			// The traks hold the sample tables, the only large thing left; drop them now.
 			for (const state of Object.values(states)) state.samples.length = 0;
 		}
 	};

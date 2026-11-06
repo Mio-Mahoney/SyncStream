@@ -1,22 +1,7 @@
 <script lang="ts">
 	/**
-	 * The invite link and the one button that copies it.
-	 *
-	 * Shared because the host needs the link twice - before the film, to fill the
-	 * room, and during it, to let a latecomer in - and the second copy of this
-	 * used to be a corner button that swallowed every failure. The clipboard is
-	 * refused more often than it looks: an unfocused document, a permissions
-	 * policy, or any origin that is not secure all reject, and
-	 * `navigator.clipboard` is not even defined on the last of those. So a
-	 * refusal has to leave a link on screen that can be read and selected by
-	 * hand, or the host cannot invite anyone at all.
-	 *
-	 * `variant` is only about how much room the link is given, never about
-	 * whether the fallback exists:
-	 *   panel   - the link is always on screen. This IS the invite screen.
-	 *   compact - the button alone until a refusal reveals the link, so the bar
-	 *             under a playing video does not carry a URL field it does not
-	 *             need.
+	 * Invite link with a copy button. The clipboard can refuse (unfocused document,
+	 * permissions policy, insecure origin), so a refusal leaves the link selected on screen.
 	 */
 
 	import { tick } from 'svelte';
@@ -27,6 +12,7 @@
 		label = 'Copy'
 	}: {
 		shareUrl: string;
+		/** `panel` always shows the link; `compact` shows only the button until a copy is refused. */
 		variant?: 'panel' | 'compact';
 		label?: string;
 	} = $props();
@@ -36,23 +22,16 @@
 	let manual = $state(false);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
-	/** The link is on screen whenever it could be needed to recover by hand. */
 	const showField = $derived(variant === 'panel' || manual);
 
-	/**
-	 * Selected before the write, not after it fails: that way the fallback is
-	 * already in place whichever way the write goes. In `compact` the field does
-	 * not exist yet at that point, so the selection is retried once the reveal
-	 * has rendered.
-	 */
+	/** Selects the link before writing, so the manual fallback is in place if the write fails. */
 	async function copy() {
 		field?.select();
 		try {
 			await navigator.clipboard.writeText(shareUrl);
 		} catch {
 			manual = true;
-			// The compact field only mounts with this flag, so it cannot be
-			// selected until Svelte has flushed the reveal.
+			// The compact field only mounts once `manual` is set and flushed.
 			await tick();
 			field?.focus();
 			field?.select();
@@ -60,8 +39,7 @@
 		}
 		manual = false;
 		copied = true;
-		// Without this, a second press lands under the first press's pending timer
-		// and "Copied" clears early, reading as though the copy failed.
+		// A second press must not inherit the first one's timer and clear "Copied" early.
 		clearTimeout(timer);
 		timer = setTimeout(() => (copied = false), 1500);
 	}
@@ -69,10 +47,6 @@
 
 <div class="flex gap-2">
 	{#if showField}
-		<!--
-			Readonly rather than static text: a link you cannot select is a link you
-			cannot copy when the clipboard button is refused.
-		-->
 		<input
 			bind:this={field}
 			value={shareUrl}

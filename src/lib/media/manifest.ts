@@ -1,28 +1,8 @@
 /**
- * DASH MPD generation (PLAN.md 4.1, Phase 2 "Manifest").
- *
- * The manifest is a real MPD rather than a bespoke JSON blob so that every
- * tool, player, and engineer already understands it. That bargain only pays if
- * what we emit is actually conformant, so the shapes below are deliberate:
- *
- *  - SegmentTemplate + SegmentTimeline, never @duration. Our segments are cut
- *    on sync samples (PLAN.md 4.1), so their durations are not uniform. A fixed
- *    @duration would be a lie that seeking would then act on.
- *  - One SegmentTimeline per AdaptationSet, shared by every Representation in
- *    it. That is the CMAF contract made structural: identical boundaries,
- *    identical timescale across rungs, which is the only reason switching works.
- *  - No presentationTimeOffset. Presentation time therefore equals media time,
- *    which is what `State.mediaTime` on the control channel means. A pto would
- *    silently decouple the sync engine's clock from the media timeline, and it
- *    cannot be applied per-track without destroying the real A/V start offset.
- *  - The presentation duration is measured off the timeline we emit, never off
- *    the duration the caller passes. Follows from the line above: with no pto,
- *    S@t is an absolute media timestamp, so the presentation *ends* at the last
- *    segment's media time -- whereas a caller's `durationSec` is a span, from an
- *    mvhd that counts edit lists and the longest track, or from a subtraction
- *    that cancelled the start offset out. Emitting a span as the end makes a
- *    player clamp the final segment to it and drop the tail of the movie, and no
- *    caller can see the discrepancy because only this file knows what it wrote.
+ * DASH MPD generation. Segments are cut on sync samples, so durations are not
+ * uniform: the manifest uses SegmentTemplate + SegmentTimeline, never
+ * @duration. Each AdaptationSet has one timeline shared by every
+ * Representation, so all rungs have the same boundaries and timescale.
  */
 
 import type { Track } from '$lib/protocol/control';
@@ -36,9 +16,8 @@ import {
 export const SCHEME = 'syncstream';
 
 /**
- * Root of every segment URI in the manifest. The canonical parser lives in
- * `$lib/media/shaka/scheme.ts`; this module and that one are two halves of one
- * contract and must move together. The agreed shapes are exactly:
+ * Root of every segment URI in the manifest. `$lib/media/shaka/scheme.ts`
+ * parses these and must change with this module:
  *   syncstream://rep/{repId}/{track}/init
  *   syncstream://rep/{repId}/{track}/seg/{segIdx}
  */
@@ -46,17 +25,12 @@ export function segmentUriBase(): string {
 	return `${SCHEME}://rep`;
 }
 
-/** Extras the MPD wants that ManifestInput does not carry. */
 export type MpdExtras = {
 	/** DASH @frameRate: an integer or a "num/den" ratio. Build it with frameRateAttr(). */
 	frameRate?: string;
 };
 
-/**
- * NTSC rates are exact rationals, not the decimals they round to. Emitting
- * "23.976" would be both invalid (@frameRate is an integer or a ratio) and
- * wrong; players use this value to reason about frame boundaries.
- */
+/** NTSC rates are exact rationals. "23.976" is not a valid @frameRate. */
 const NTSC_RATES: ReadonlyArray<readonly [number, string]> = [
 	[24000 / 1001, '24000/1001'],
 	[30000 / 1001, '30000/1001'],
@@ -64,7 +38,6 @@ const NTSC_RATES: ReadonlyArray<readonly [number, string]> = [
 	[120000 / 1001, '120000/1001']
 ];
 
-/** fps (as the probe reports it) to a DASH @frameRate attribute value. */
 export function frameRateAttr(fps: number): string | null {
 	if (!Number.isFinite(fps) || fps <= 0) return null;
 	for (const [rate, text] of NTSC_RATES) {
@@ -74,12 +47,7 @@ export function frameRateAttr(fps: number): string | null {
 	return `${Math.round(fps * 1000)}/1000`;
 }
 
-/**
- * ISO-8601 duration for MPD@mediaPresentationDuration.
- *
- * Rounds to whole milliseconds *before* decomposing, so 59.9996s renders as
- * PT1M rather than the nonsense PT60S that a naive floor-then-round produces.
- */
+/** Rounds to whole milliseconds before decomposing, so 59.9996s renders as PT1M, not PT60S. */
 function iso8601Duration(seconds: number): string {
 	if (!Number.isFinite(seconds) || seconds <= 0) return 'PT0S';
 	const totalMs = Math.round(seconds * 1000);
@@ -99,7 +67,6 @@ function iso8601Duration(seconds: number): string {
 	return out;
 }
 
-/** Every string we emit lands in an attribute, so one escaper covers the file. */
 function esc(value: string): string {
 	return value
 		.replace(/&/g, '&amp;')
@@ -109,7 +76,7 @@ function esc(value: string): string {
 		.replace(/'/g, '&apos;');
 }
 
-/** Timescale units and bandwidths are xs:unsignedInt/Long; a stray float is invalid XML. */
+/** Timescale units and bandwidths are xs:unsignedInt/Long, so a float is invalid. */
 function int(value: number, min = 0): string {
 	const rounded = Number.isFinite(value) ? Math.round(value) : min;
 	return String(Math.max(min, rounded));
@@ -124,12 +91,8 @@ function mediaTemplate(track: Track): string {
 }
 
 /**
- * Round to integers once, up front. Contiguity and equal-duration are decided
- * by exact comparison, an omitted t= is implied by the preceding run's
- * arithmetic, and the presentation duration is measured off the last entry, so
- * every one of those must run on the very integers we emit. Do it on the raw
- * floats instead and a run can imply a timeline that differs from the one the
- * attributes actually spell out.
+ * Rounds once, up front: contiguity, run-length compression and the duration
+ * must all be computed on the exact integers emitted.
  */
 function roundedSegments(index: TrackIndex): { time: number; duration: number }[] {
 	return index.segments.map((s) => ({
@@ -144,21 +107,10 @@ function emittedTimescale(index: TrackIndex): number {
 }
 
 /**
- * Where this track's timeline actually ends, in seconds, per the <S> elements
- * we emit rather than per anything the caller told us.
- *
- * S@t values are raw *decode* times, and two things separate the end of the
- * last one from the end of the presentation. B-frames push it later: the last
- * frame shown ends a reorder delay after the last one decoded, which is what
- * `presentationEnd` measures. The edit list pulls it earlier, by
- * `presentationOffset` at the front and, if it stops the track before its
- * samples run out, by whatever it cuts off the back. On a typical file the
- * first two cancel exactly, since the offset an encoder writes is its own
- * reorder delay; counting only one of them clips the last frames of the film.
- *
- * Never short of the segments themselves, so a track whose index was built
- * without sample times to measure (`presentationEnd` of zero) still ends where
- * its timeline does.
+ * Where this track's presentation ends, in seconds, per the <S> elements
+ * emitted. S@t values are decode times: B-frames push the end later
+ * (`presentationEnd`), and the edit list pulls it earlier (`presentationOffset`
+ * at the front, `presentationDurationSec` if it stops the track early).
  */
 function timelineEndSec(index: TrackIndex): number {
 	const segs = roundedSegments(index);
@@ -169,15 +121,13 @@ function timelineEndSec(index: TrackIndex): number {
 	return Math.max(0, Math.min(end, index.presentationDurationSec ?? Infinity));
 }
 
-/** The presentationTimeOffset as emitted, in the emitted timescale's units. */
 function emittedOffset(index: TrackIndex): number {
 	return Math.max(0, Math.round(index.presentationOffset));
 }
 
 /**
- * <S t= d= r=> with run-length compression. `r` is the count of *additional*
- * repeats, and it may only span segments that are both equal in duration and
- * contiguous, so a gap or a duration change starts a new S with an explicit t.
+ * <S t= d= r=> with run-length compression. `r` counts additional repeats and
+ * may only span segments that are equal in duration and contiguous.
  */
 function segmentTimeline(index: TrackIndex, pad: string): string[] {
 	const segs = roundedSegments(index);
@@ -196,8 +146,7 @@ function segmentTimeline(index: TrackIndex, pad: string): string[] {
 		}
 
 		const attrs: string[] = [];
-		// t is mandatory on the first S and after any discontinuity; elsewhere it
-		// is implied by the previous run's end, which is the whole point of r.
+		// t is only required on the first S and after a gap.
 		if (cursor === null || first.time !== cursor) attrs.push(`t="${first.time}"`);
 		attrs.push(`d="${first.duration}"`);
 		if (repeat > 0) attrs.push(`r="${repeat}"`);
@@ -210,13 +159,10 @@ function segmentTimeline(index: TrackIndex, pad: string): string[] {
 }
 
 function segmentTemplate(index: TrackIndex, track: Track, pad: string): string[] {
-	// timescale must match the TrackIndex exactly: the S values below are raw
-	// media timestamps in those units, shared by every rep of this track.
-	//
-	// presentationTimeOffset is where the file's edit list goes: the media time
-	// that plays at zero. It is per track because the edit is - video starts a
-	// reorder delay in, audio a priming packet in, and the two are different
-	// numbers in different units. Left out when zero, which is the default.
+	// The S values are raw media timestamps in the TrackIndex's timescale.
+	// presentationTimeOffset is the media time that plays at zero, from the
+	// file's edit list. It is per track: video and audio offsets differ and are
+	// in different units.
 	const offset = emittedOffset(index);
 	const open =
 		`${pad}<SegmentTemplate timescale="${emittedTimescale(index)}" startNumber="0"` +
@@ -248,8 +194,7 @@ function videoAdaptationSet(index: TrackIndex, reps: RepresentationInfo[], extra
 	];
 	if (maxWidth > 0) attrs.push(`maxWidth="${int(maxWidth)}"`);
 	if (maxHeight > 0) attrs.push(`maxHeight="${int(maxHeight)}"`);
-	// The ladder never changes frame rate, so it is an AdaptationSet-level fact
-	// and every Representation inherits it.
+	// The ladder never changes frame rate, so every Representation inherits it.
 	if (extras.frameRate) attrs.push(`frameRate="${esc(extras.frameRate)}"`);
 
 	const lines = [`${pad}<AdaptationSet ${attrs.join(' ')}>`];
@@ -272,8 +217,7 @@ const CHANNEL_CONFIG_SCHEME = 'urn:mpeg:dash:23003:3:audio_channel_configuration
 
 function audioAdaptationSet(index: TrackIndex, reps: RepresentationInfo[]) {
 	const pad = '    ';
-	// PLAN.md 4.4: audio is never re-encoded for bitrate, so this set holds one
-	// Representation and video rung selection can never reach it.
+	// Audio is never re-encoded for bitrate, so this set holds one Representation.
 	const attrs = [
 		'id="1"',
 		'contentType="audio"',
@@ -306,13 +250,9 @@ function audioAdaptationSet(index: TrackIndex, reps: RepresentationInfo[]) {
 }
 
 /**
- * A static (VOD) MPD over syncstream:// segment URIs.
- *
- * profiles is isoff-live, not isoff-on-demand: the on-demand profile requires a
- * single self-indexed Segment per Representation (SegmentBase + sidx), which is
- * not what we serve. Templated, timeline-indexed segments are the live profile's
- * shape, and type="static" with it is exactly what every packager emits for VOD
- * that is cut into segments.
+ * A static (VOD) MPD over syncstream:// segment URIs. The profile is
+ * isoff-live because isoff-on-demand requires a single self-indexed Segment
+ * per Representation (SegmentBase + sidx).
  */
 export function buildMpd(input: ManifestInput, extras: MpdExtras = {}): string {
 	const video =
@@ -324,19 +264,10 @@ export function buildMpd(input: ManifestInput, extras: MpdExtras = {}): string {
 			? input.audio
 			: null;
 
-	// The presentation ends where the segments end, which is not what
-	// `durationSec` measures. S@t values are absolute media timestamps, so the
-	// presentation runs from each track's presentationTimeOffset to its last
-	// sample's media time -- while `durationSec` is a *span*, and its source is either
-	// the mvhd (which counts edit lists and the longest track) or a subtraction
-	// that already cancelled the start offset out. The two agree only when the
-	// first sample sits at zero and every track is the same length.
-	//
-	// Rendering the span as the duration when they disagree makes Shaka clamp the
-	// final segment's end to it, so the tail of the movie is advertised, fetched,
-	// and then never played. Measure the timeline we actually emitted instead:
-	// the manifest is then internally consistent by construction, which is the
-	// one property that cannot be checked from outside this function.
+	// Measured off the emitted timeline, not `input.durationSec`. S@t values are
+	// absolute media timestamps while `durationSec` is a span; where the two
+	// disagree, Shaka clamps the final segment's end to the stated duration and
+	// the tail of the film never plays.
 	const timelineEnd = Math.max(
 		video ? timelineEndSec(video.index) : 0,
 		audio ? timelineEndSec(audio.index) : 0

@@ -12,29 +12,14 @@
 	} from '$lib/rendezvous/codes';
 	import { STRATEGY_PARAM, strategyFromParams } from '$lib/rendezvous/room';
 
-	/** What was pasted, verbatim, so the reader can see and fix it. */
 	let link = $state('');
 	let error = $state('');
 
-	/**
-	 * The room the pasted link names, or null. A link is the only way in: the
-	 * room's key (codes.ts) is sixteen characters nobody should be typing, and
-	 * the code alone has not opened a room since the key existed. So the box
-	 * takes a link and reads the room out of it, rather than taking a code and
-	 * mangling a pasted link into six valid-looking letters of one.
-	 */
+	/** The room the pasted link names, or null. The code alone cannot open a room: the link carries its key. */
 	const room = $derived<RoomRef | null>(roomFromLink(link));
 	const canJoin = $derived(room !== null);
 
-	/**
-	 * A valid `?s=` on this page rides along to the room, as `&s=...` or
-	 * `?s=...` per what precedes it. The room page is where the strategy is
-	 * read, and this page sits in front of it: without the forward, opening the
-	 * app with a strategy pinned (the e2e suite pinning `local`, or someone
-	 * reproducing a relay bug with `nostr`) would shed it on the first click.
-	 * Validated rather than passed through, so a garbage value dies here
-	 * instead of riding into every URL the room mints.
-	 */
+	/** Forwards a valid `?s=` strategy to the room page, which is where it is read. Invalid values are dropped. */
 	function strategyCarry(hasQuery: boolean): string {
 		const s = strategyFromParams(page.url.searchParams);
 		return s ? `${hasQuery ? '&' : '?'}${STRATEGY_PARAM}=${s}` : '';
@@ -46,13 +31,11 @@
 			return;
 		}
 		const path = resolve('/room/[id]', { id: room.code });
-		// The path IS resolved. The rule only recognises a bare resolve() call and
-		// cannot see through appending a query string to one.
+		// The path is resolved; the rule cannot see through the appended query string.
 		// eslint-disable-next-line svelte/no-navigation-without-resolve
 		goto(`${path}${strategyCarry(false)}${roomHash(room.secret)}`);
 	}
 
-	/** Why a pasted string is not a link into a room, said so the reader can fix it. */
 	function describe(input: string): string {
 		if (!input.trim()) return 'Paste the invite link the host sent you.';
 		if (linkLacksKey(input)) {
@@ -62,26 +45,15 @@
 	}
 
 	function createRoom() {
-		// `create` is what distinguishes hosting from joining. The share link the
-		// host copies never carries it, so a guest opening that link can never
-		// race the host for the same code. It has to survive a reload, so it is a
-		// query param rather than navigation state: a host who refreshes must
-		// still be the host, or the room dies under them.
+		// `create` marks the host. It is a query param so it survives a reload,
+		// and the share link never carries it. The key is minted with the code so
+		// the host's first URL already has it.
 		const path = resolve('/room/[id]', { id: generateRoomCode() });
-		// The key is minted here with the code, so the host's very first URL
-		// carries it and a reload keeps it (codes.ts).
-		// The path IS resolved. The rule only recognises a bare resolve() call and
-		// cannot see through appending a query string to one.
+		// The path is resolved; the rule cannot see through the appended query string.
 		// eslint-disable-next-line svelte/no-navigation-without-resolve
 		goto(`${path}?create=1${strategyCarry(true)}${roomHash(generateRoomSecret())}`);
 	}
 
-	/**
-	 * Said as the reader types, not only on Join: a link that lost its ending
-	 * to a chat client looks complete, and the difference between "not a link"
-	 * and "a link missing its key" is the difference between re-copying and
-	 * asking the host for it.
-	 */
 	function onInput() {
 		error = link.trim() && !room ? describe(link) : '';
 	}
@@ -102,12 +74,6 @@
 	</p>
 
 	<div class="w-full max-w-sm">
-		<!--
-			Hosting is the action a first-time visitor is here for; joining needs a
-			code they can only have been given. They used to sit side by side at
-			equal weight under a code box that dominated the page, which read as
-			"enter a code" being the way in.
-		-->
 		<section class="rounded-xl border border-moonstone-200 bg-white/70 p-6 text-center">
 			<h2 class="text-lg font-medium">Start a watch party</h2>
 			<p class="mx-auto mt-1 mb-5 max-w-[16rem] text-sm text-moonstone-800">
@@ -142,7 +108,6 @@
 				spellcheck="false"
 				class="mt-3 h-[52px] w-full rounded border-2 border-slate-400 bg-white/75 px-3 text-center font-mono text-base outline-none focus:border-moonstone-500 focus:bg-white focus:placeholder-transparent"
 			/>
-			<!-- Belongs against the field it is about, not at the foot of the page. -->
 			{#if error}
 				<p
 					class="mt-2 text-center text-sm text-tangerine-800"

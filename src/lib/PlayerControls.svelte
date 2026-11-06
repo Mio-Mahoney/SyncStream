@@ -1,19 +1,15 @@
 <script lang="ts">
 	/**
-	 * The player's control bar. Playback intent is not ours to decide: play,
-	 * pause and seek are routed out through callbacks so the host stays the one
-	 * authority (PLAN.md 4.9). Volume, mute and fullscreen never leave this
-	 * component, because they are the viewer's own business and syncing them
-	 * across the room would be a misfeature.
+	 * Play, pause and seek go out through callbacks: the host is the only playback
+	 * authority. Volume, mute and fullscreen are the viewer's own and stay local.
 	 */
 	interface Props {
 		video: HTMLVideoElement;
 		/** Fullscreened instead of the bare <video>, so these controls survive it. */
 		container: HTMLElement | undefined;
 		/**
-		 * Whether the film is on screen. This component stays mounted when it is
-		 * not - the page only hides the block, because unmounting would take the
-		 * <video> with it - so the window-wide shortcuts below need telling.
+		 * Whether the film is on screen. The component stays mounted when it is not
+		 * (unmounting would take the <video> with it), so the window shortcuts check this.
 		 */
 		ready: boolean;
 		playing: boolean;
@@ -31,44 +27,23 @@
 	let volume = $state(1);
 	let muted = $state(false);
 
-	/**
-	 * Fullscreen, and ours - not merely "something on this document is
-	 * fullscreen". Everything below dresses the bar differently depending on it,
-	 * so a fullscreen element that is not our player must not count.
-	 */
 	let fullscreenEl = $state<Element | null>(null);
+	/** Our player is fullscreen, not merely something on this document. */
 	const fullscreen = $derived(!!container && !!fullscreenEl && container.contains(fullscreenEl));
 
-	/** No pointer, key or focus for IDLE_MS. Only ever set while fullscreen. */
+	/** No pointer or key activity for IDLE_MS. Only set while fullscreen and playing. */
 	let idle = $state(false);
-	/** The pointer is resting on the bar. A still pointer is still a pointer. */
 	let hovering = $state(false);
 	/**
-	 * Someone tabbed into the bar. Controls must not vanish out from under a
-	 * keyboard, which has no pointer to wake them with and would be left tabbing
-	 * blind through an invisible row.
-	 *
-	 * `:focus-visible` and not focus: clicking the fullscreen button is how you
-	 * get here in the first place, and it leaves that button focused for the rest
-	 * of the film - so a plain focus check is permanently true and the bar never
-	 * hides at all. That is the distinction the pseudo-class exists to draw.
+	 * Keyboard focus is inside the bar. `:focus-visible`, not focus: clicking the
+	 * fullscreen button leaves it focused, which would keep the bar up for good.
 	 */
 	let focusWithin = $state(false);
 	let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const IDLE_MS = 2500;
 
-	/**
-	 * The bar is chrome in the window and an intrusion in fullscreen.
-	 *
-	 * Watching fullscreen meant a 52px opaque cream slab burned across the bottom
-	 * of the picture for the whole film, and 668px of a 720px screen given to the
-	 * film - permanently, because nothing ever took it away. So it hides itself
-	 * once the room has been left alone, the way every player does.
-	 *
-	 * Only while playing: a paused film with no controls is a dead end, since
-	 * nothing else on a fullscreen screen says how to start it again.
-	 */
+	/** Only while playing: a paused fullscreen film with no controls shows no way to resume. */
 	const chromeHidden = $derived(fullscreen && playing && idle && !hovering && !focusWithin);
 
 	function wake() {
@@ -78,11 +53,7 @@
 		idleTimer = setTimeout(() => (idle = true), IDLE_MS);
 	}
 
-	/**
-	 * Restarts the countdown whenever the conditions for hiding change, so
-	 * entering fullscreen or resuming a paused film gets a full IDLE_MS with the
-	 * controls up rather than inheriting a timer from before.
-	 */
+	// Entering fullscreen or resuming gets a full IDLE_MS, not a timer from before.
 	$effect(() => {
 		void fullscreen;
 		void playing;
@@ -90,28 +61,19 @@
 		return () => clearTimeout(idleTimer);
 	});
 
-	/**
-	 * The cursor is the other half of the intrusion, and it sits over the film
-	 * rather than over this bar, so it can only be hidden from the element that
-	 * spans the picture. That is the same element this component already asks to
-	 * go fullscreen.
-	 */
+	// The cursor sits over the film, not the bar, so it is hidden on the container.
 	$effect(() => {
 		if (!container) return;
 		container.classList.toggle('cursor-none', chromeHidden);
 		return () => container.classList.remove('cursor-none');
 	});
 
-	/**
-	 * Where the thumb sits while dragging. A seek is only worth broadcasting once
-	 * the drag settles, so during it we show the scrub target locally rather than
-	 * currentTime, which is still back where playback actually is.
-	 */
+	/** The scrub target while dragging; null otherwise. The seek is sent when the drag settles. */
 	let scrubbing = $state<number | null>(null);
 	const shownTime = $derived(scrubbing ?? currentTime);
 	const progress = $derived(duration > 0 ? (shownTime / duration) * 100 : 0);
 
-	/** Hours only earn a slot once the media is long enough to have them. */
+	/** m:ss, or h:mm:ss past the hour. `pad` zero-pads the minutes under an hour too. */
 	function fmt(seconds: number, pad: boolean): string {
 		if (!Number.isFinite(seconds) || seconds < 0) seconds = 0;
 		const total = Math.floor(seconds);
@@ -143,11 +105,7 @@
 		video.muted = muted || volume === 0;
 	}
 
-	/**
-	 * A muted slider reads 0 rather than sitting at the old level, so dragging it
-	 * anywhere is an unambiguous ask to hear something again. Dragging to zero is
-	 * just a mute by another name.
-	 */
+	/** A muted slider reads 0, so dragging it anywhere unmutes. Dragging to zero mutes. */
 	function onVolumeInput(e: Event) {
 		volume = Number((e.target as HTMLInputElement).value);
 		muted = volume === 0;
@@ -156,7 +114,7 @@
 
 	function toggleMute() {
 		muted = !muted;
-		// Unmuting back to a level of zero would look broken - nothing happens.
+		// Unmuting at volume zero would change nothing audible.
 		if (!muted && volume === 0) volume = 1;
 		applyVolume();
 	}
@@ -167,27 +125,15 @@
 		else await target.requestFullscreen();
 	}
 
-	/**
-	 * A control the browser itself works with a key we also listen for. The
-	 * target is normally the icon inside the control rather than the control, so
-	 * this walks up instead of reading the tag.
-	 */
+	/** The element is, or is inside, a control the browser itself activates from the keyboard. */
 	const activatable = (el: HTMLElement | null) =>
 		!!el?.closest?.('button, summary, a[href], [role="button"]');
 
-	/**
-	 * Shortcuts are a window listener rather than a handler on the bar, since the
-	 * thing a viewer is looking at (and clicking) is the video, not the button.
-	 * Typing a room code somewhere else must never scrub the film.
-	 */
+	/** A window listener, since the viewer's focus is on the video, not the bar. */
 	function onKey(e: KeyboardEvent) {
-		// Nothing to drive and no bar to wake until the film is on screen: the
-		// component outlives the picture it belongs to, so without this the room's
-		// shortcuts are live over the waiting room and the picker.
+		// The component stays mounted over the waiting room and the picker.
 		if (!ready) return;
-		// Before the guards: a keystroke is activity whether or not it is one of
-		// ours, and a shortcut that acted on a bar nobody can see would be worse
-		// than the bar.
+		// Before the guards: any keystroke counts as activity, ours or not.
 		wake();
 		const el = e.target as HTMLElement | null;
 		if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
@@ -196,13 +142,9 @@
 		switch (e.key) {
 			case ' ':
 			case 'k':
-				// Space belongs to whatever is focused: it is how the browser works
-				// a button, and cancelling the keydown suppresses the click it would
-				// otherwise raise. Taking it meant a host tabbing to "Change video"
-				// and pressing Space paused the film for the whole room and never
-				// opened the picker. Only Space - a focused button does nothing with
-				// the arrows, so seeking past one is still the viewer's intent, and
-				// `k` stays the shortcut that never has to ask.
+				// Space on a focused button belongs to the button: cancelling the
+				// keydown would suppress the click the browser raises from it. `k`
+				// and the arrows mean nothing to a button, so they always act.
 				if (e.key === ' ' && activatable(el)) return;
 				e.preventDefault();
 				onToggle();
@@ -225,11 +167,7 @@
 	}
 </script>
 
-<!--
-	`wake` on the window rather than on the player: in fullscreen the player IS
-	the window, and outside it there is nothing to wake, so the extra reach costs
-	nothing and a pointer crossing from the page onto the film is one gesture.
--->
+<!-- `wake` is on the window: in fullscreen the player fills it, and elsewhere it does nothing. -->
 <svelte:window
 	onkeydown={onKey}
 	onpointermove={wake}
@@ -238,29 +176,10 @@
 />
 
 <!--
-	One row where there is room for one, two where there is not. The bar's fixed
-	parts (play, both timestamps, mute, volume, fullscreen) need ~454px before the
-	seek gets a pixel, so on a phone they used to run straight off the end of a
-	player that is `overflow-hidden` - not scrolled off, gone. Fullscreen went
-	first, which on a phone is the one control worth having.
-
-	`order` rather than two blocks of markup: the seek sits *between* the fixed
-	parts when it is inline, and above all of them when it is not, so there is no
-	way to slice the row into groups that read correctly at both sizes.
--->
-
-<!--
-	`shrink-0` because the player is a flex column that the window can squeeze: the
-	film gives up height when there is not enough, and the bar never does. A bar
-	that shrank would take the fold's place - clipping its own controls out of an
-	`overflow-hidden` player, which is the defect the wrapping above prevents.
-
-	Out of flow in fullscreen, and only there. In the window the bar is the page's
-	chrome and the film is deliberately sized against it (it is what the window's
-	cap squeezes), so it stays a row under the picture. In fullscreen there is no
-	page and nothing below to protect: the film takes the whole screen and the bar
-	lies over the foot of it, which is also what lets it fade away without the
-	picture jumping 52px every time it does.
+	Two rows below `sm`. `order` rather than two blocks of markup: the seek sits
+	between the fixed parts when inline and above all of them when wrapped.
+	`shrink-0` because the player is an `overflow-hidden` flex column the window can
+	squeeze. In fullscreen the bar is out of flow so it can fade without resizing the film.
 -->
 <div
 	role="group"
@@ -301,16 +220,11 @@
 		{elapsed}
 	</span>
 
-	<!-- Only once the two timestamps are neighbours does the pair need reading as one. -->
 	<span class="order-3 -mx-1.5 text-sm text-moonstone-800 sm:hidden" aria-hidden="true">/</span>
 
 	<!--
-		`basis-full` and not `w-full`: a flex child at 100% width still shrinks to
-		share a line with its siblings, while a 100% basis overflows the line it is
-		offered and so is given one of its own. `min-w-0` is what lets it shrink on
-		the wide layout at all - a range input's ~129px intrinsic width is a floor
-		that flex-1 alone will not go under, and that floor is what pushed the rest
-		of the bar off the end rather than squeezing this.
+		`basis-full`, not `w-full`: a 100% width still shrinks to share a line, a 100%
+		basis gets its own. `min-w-0` lets flex-1 go below a range input's intrinsic width.
 	-->
 	<input
 		type="range"
@@ -334,11 +248,6 @@
 		{total}
 	</span>
 
-	<!--
-		`ml-auto` only while wrapped: on the two-row layout this group and
-		fullscreen sit at the far end of the button row, away from the timestamps.
-		Inline there is no slack to distribute, so it does nothing either way.
-	-->
 	<div class="order-5 ml-auto flex shrink-0 items-center gap-1.5 sm:ml-0">
 		<button
 			onclick={toggleMute}
@@ -370,14 +279,7 @@
 				{/if}
 			</svg>
 		</button>
-		<!--
-			Withheld on the narrow layout, and the first thing to go rather than the
-			last: 80px of slider is the difference between fullscreen fitting and not,
-			and it is the least of the bar. A phone has hardware volume keys, and on
-			iOS `video.volume` is read-only outright - the slider would move and
-			nothing would happen. Mute stays, because that is the one thing the
-			hardware keys do not do, and the `m` shortcut still reaches it.
-		-->
+		<!-- Hidden when narrow: phones have volume keys, and iOS makes `video.volume` read-only. -->
 		<input
 			type="range"
 			min="0"
@@ -419,11 +321,7 @@
 </div>
 
 <style>
-	/**
-	 * A range input cannot show a filled track natively across browsers, and
-	 * `accent-color` gives no say over the thumb's size, which is the part you
-	 * actually have to hit while a film is playing.
-	 */
+	/* Hand-styled: no cross-browser native filled track, and `accent-color` cannot size the thumb. */
 	.seek {
 		-webkit-appearance: none;
 		appearance: none;

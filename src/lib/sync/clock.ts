@@ -1,17 +1,12 @@
 /**
- * NTP-style clock offset estimation (PLAN.md 7, Phase 3).
- *
- * Guest sends ping{t0}, host replies pong{t0,t1}, guest receives at t2:
+ * NTP-style clock offset estimation. Only the guest runs a ClockSync; the host
+ * is the clock and answers pings statelessly.
  *
  *   rtt    = t2 - t0
  *   offset = t1 - (t0 + t2) / 2
  *
- * The offset formula assumes the two legs of the round trip took the same time.
- * They never do, and the error is bounded by rtt/2, which is why we keep a
- * window and select on minimum RTT rather than averaging (see `minRtt`).
- *
- * Only the guest runs a ClockSync. The host is the clock; it has no offset to
- * estimate and answers pongs statelessly.
+ * The offset error is bounded by rtt/2, so we take the minimum-RTT sample from
+ * a window instead of averaging.
  */
 
 import type { Ping, Pong } from '$lib/protocol/control';
@@ -25,19 +20,9 @@ export const WINDOW_SIZE = 16;
 const PING_TIMEOUT_MS = 10_000;
 
 /**
- * The one time base for the whole sync engine.
- *
- * Epoch milliseconds, same domain as Date.now(), but built from the monotonic
- * clock: `timeOrigin` is fixed at page load and `now()` never steps. Date.now()
- * jumps whenever the OS disciplines its clock, and a 200ms NTP step landing
- * between two of these subtractions is indistinguishable from a 200ms drift --
- * so it would silently corrupt an offset sample, or make the guest hard-seek for
- * no reason.
- *
- * Every timestamp that crosses the wire -- ping.t0, pong.t1, state.atHostClock
- * -- is this function, on both machines. Nothing in the sync engine calls
- * Date.now(), and nothing subtracts a performance.now() from an epoch value.
- * Sub-millisecond resolution is a bonus; consistency is the point.
+ * Epoch milliseconds from the monotonic clock. Every timestamp on the wire uses
+ * this on both machines; Date.now() can step when the OS adjusts its clock,
+ * which would read as drift.
  */
 export function nowMs(): number {
 	return performance.timeOrigin + performance.now();
@@ -45,14 +30,7 @@ export function nowMs(): number {
 
 type Sample = { rtt: number; offset: number };
 
-/**
- * The least queue-distorted sample in the window, not the mean.
- *
- * Queueing only ever adds delay, and it adds it asymmetrically, so a slow round
- * trip is evidence of a *biased* offset rather than a noisy one. The fastest
- * round trip is the one that spent the least time in a queue, so its offset is
- * the closest to true. Averaging mixes the good sample back into the bad ones.
- */
+/** Queueing only adds delay, so the fastest round trip carries the least biased offset. */
 function minRtt(window: readonly Sample[]): Sample | null {
 	let best: Sample | null = null;
 	for (const s of window) {
@@ -65,7 +43,7 @@ export class ClockSync {
 	private readonly send: (msg: Ping) => void;
 	private readonly window: Sample[] = [];
 	private best: Sample | null = null;
-	/** t0 of each ping still awaiting a pong. A pong we cannot match is ignored. */
+	/** t0 of each ping still awaiting a pong. */
 	private readonly pending = new Set<number>();
 	private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -87,11 +65,7 @@ export class ClockSync {
 		return this.window.length;
 	}
 
-	/**
-	 * The host's clock, now. Before the first pong this is our own clock, which
-	 * is the honest answer: check `samples` if you need to know whether it means
-	 * anything yet.
-	 */
+	/** The host's clock, now. Before the first pong this is our own clock; check `samples`. */
 	hostNow(): number {
 		return nowMs() + this.offset;
 	}
@@ -110,11 +84,7 @@ export class ClockSync {
 		this.pending.clear();
 	}
 
-	/**
-	 * Drop every sample: the offset they describe was measured against one host
-	 * page's clock and says nothing about another's. Pings again at once if
-	 * running, since until a pong lands the guest follows play/pause only.
-	 */
+	/** For a new host page, whose clock the old samples say nothing about. Pings at once if running. */
 	reset(): void {
 		this.window.length = 0;
 		this.best = null;
@@ -123,13 +93,11 @@ export class ClockSync {
 	}
 
 	/**
-	 * `receivedAt` must come from nowMs(). Pass the channel's own arrival
-	 * timestamp when you have one: any delay between arrival and this call
-	 * inflates rtt and biases offset by half of it.
+	 * `receivedAt` must come from nowMs(). Pass the channel's arrival timestamp
+	 * when there is one: delay before this call biases the offset by half of it.
 	 */
 	onPong(msg: Pong, receivedAt: number = nowMs()): void {
-		// Only accept t0 values we actually sent, so a duplicate or fabricated
-		// pong cannot inject a sample.
+		// A duplicate or fabricated pong must not inject a sample.
 		if (!this.pending.delete(msg.t0)) return;
 		if (!Number.isFinite(msg.t1)) return;
 

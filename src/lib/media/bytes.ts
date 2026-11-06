@@ -1,28 +1,21 @@
 /**
- * Where a film's bytes come from, as the probe and the origin see it.
- *
- * Both used to take a `File`, and all either ever asked of it was its name,
- * its size and a byte range. Saying so is what lets a film come from somewhere
- * other than the host's disk: a link (remote.ts) answers the same three
- * questions over HTTP Range requests, and nothing above this file can tell the
- * difference. The inversion PLAN.md 3 rests on is unchanged - the host serves
- * ranges of something it never reads whole - only the something has moved.
+ * Where a film's bytes come from, as the probe and the origin see it: the
+ * host's disk, or a link read over HTTP Range requests (remote.ts).
  */
 
 export type ByteSource = {
-	/** What the host would call it: a filename. It becomes the film's title. */
+	/** A filename. It becomes the film's title. */
 	readonly name: string;
 	readonly size: number;
 	/**
 	 * Bytes `[start, end)`, with `end` clamped to `size`, so a range that starts
 	 * at or past the end is empty rather than an error. Rejects when the bytes
-	 * cannot be had, and never resolves short: a caller that asked for a segment
-	 * gets all of it or a reason.
+	 * cannot be had; never resolves short.
 	 */
 	read(start: number, end: number): Promise<ArrayBuffer>;
 };
 
-/** The host's own file. `slice` already clamps and already reads lazily. */
+/** The host's own file. `slice` already clamps and reads lazily. */
 export function fileBytes(file: File): ByteSource {
 	return {
 		name: file.name,
@@ -31,7 +24,6 @@ export function fileBytes(file: File): ByteSource {
 	};
 }
 
-/** Bytes already in hand, for a reader that only knows how to ask for ranges. */
 export function memoryBytes(name: string, bytes: Uint8Array): ByteSource {
 	return {
 		name,
@@ -40,43 +32,32 @@ export function memoryBytes(name: string, bytes: Uint8Array): ByteSource {
 	};
 }
 
-/** Granularity of the index cache. The probe and the origin both read in 1MB steps. */
+/** Index cache granularity. The probe and the origin both read in 1MB steps. */
 const BLOCK_BYTES = 1024 * 1024;
 
 /**
- * The most the index cache may hold. As large as the widest read the indexing
- * pass makes (source.ts walks the tail back to 64MB), so even that one is
- * fetched once. It is held only until `drop()`, which is before the first
- * segment is cut and long before the encoder's working set exists.
+ * As large as the widest read the indexing pass makes (source.ts walks the tail
+ * back to 64MB), so even that one is fetched once.
  */
 export const INDEX_CACHE_BYTES = 64 * 1024 * 1024;
 
 export type IndexCache = {
 	/** The same source, remembering what it has read until `drop()`. */
 	readonly bytes: ByteSource;
-	/** The index has been read. Forget everything and read straight through from now on. */
+	/** Forget everything and read straight through from now on. */
 	drop(): void;
 };
 
 /**
- * Remembers what was read while a film is being indexed, so it is read once.
+ * Caches reads while a film is being indexed. The probe and the origin each
+ * parse the moov, which over a link would download the sample table twice.
  *
- * The moov is parsed twice on the way to a film: the probe reads it to decide
- * whether the file can be served, then the origin reads it again to plan the
- * segment grid. Off a disk the second read costs nothing. Over a link it is a
- * second download of a sample table that runs to tens of megabytes for a long
- * film, all of it before the room is told a film is on.
- *
- * Blocks rather than exact ranges, because the two passes ask for overlapping
- * ranges and not identical ones (a 16-byte sniff, then the megabyte around it).
- * A read that fails caches nothing, so the retry asks the source again.
- *
- * Dropped once the origin exists: segment reads are one-shot and the origin
- * keeps its own segment cache, so holding blocks past that point would be a
- * second copy of the film's bytes for nobody.
+ * Cached in blocks, because the two passes ask for overlapping ranges and not
+ * identical ones. A read that fails caches nothing. Call `drop()` once the
+ * origin exists: segment reads are one-shot and the origin has its own cache.
  */
 export function cacheIndexReads(source: ByteSource, capBytes = INDEX_CACHE_BYTES): IndexCache {
-	/** Insertion order is recency: a hit is re-inserted, the oldest is evicted first. */
+	// Insertion order is recency: a hit is re-inserted, the oldest is evicted first.
 	const blocks = new Map<number, Uint8Array>();
 	let held = 0;
 	let dropped = false;
@@ -95,7 +76,7 @@ export function cacheIndexReads(source: ByteSource, capBytes = INDEX_CACHE_BYTES
 		}
 	};
 
-	/** Fetch blocks `[from, to]` in one read and return them, cached as far as the cap allows. */
+	// Blocks `[from, to]` in one read, cached as far as the cap allows.
 	const fetchRun = async (from: number, to: number): Promise<Uint8Array[]> => {
 		const start = from * BLOCK_BYTES;
 		const end = Math.min((to + 1) * BLOCK_BYTES, source.size);

@@ -1,18 +1,10 @@
 /**
- * The sync engine (PLAN.md 7, Phase 3).
+ * The host broadcasts absolute playback state, never a relative toggle, so a
+ * state can be dropped, duplicated or reordered and still converge. Guests send
+ * intent and apply state; they never send state to each other.
  *
- * One rule underneath all of it: the host is the authority and it broadcasts
- * *absolute* state, never a relative toggle. `video.paused ? 'play' : 'pause'`
- * derived from whoever clicked is not idempotent, so it desyncs the moment two
- * messages race, and it cannot be re-sent to a late joiner. Absolute state can
- * be dropped, duplicated, reordered, or replayed and still converge.
- *
- * Guests send intent, apply state, and correct themselves. They never send
- * state to each other and never command the host.
- *
- * UNITS. mediaTime and currentTime are SECONDS. atHostClock and hostNow() are
- * MILLISECONDS in the nowMs() domain. The only place they meet is the target
- * calculation, and getting that conversion wrong is a 1000x error.
+ * Units: mediaTime and currentTime are SECONDS. atHostClock and hostNow() are
+ * MILLISECONDS in the nowMs() domain.
  */
 
 import type { Intent, State } from '$lib/protocol/control';
@@ -55,23 +47,15 @@ function isState(s: State): boolean {
 	);
 }
 
-/**
- * Clamps a seek target to the media. `duration` is NaN until metadata loads, so
- * an unclamped upper bound is the correct answer then, not zero.
- */
+/** `duration` is NaN until metadata loads; there is no upper bound until then. */
 function clampToMedia(video: HTMLMediaElement, t: number): number {
 	const d = video.duration;
 	return clamp(t, 0, Number.isFinite(d) ? d : Infinity);
 }
 
 /**
- * Events that change what an anchor means. `playing` is in the set because it
- * marks the end of a host-side stall: currentTime froze while the wall clock did
- * not, so guests have been extrapolating past the host and need a fresh anchor
- * the instant it recovers rather than at the next heartbeat. `waiting` is its
- * mirror, the start of that stall: the snapshot reads the element as not
- * advancing (see `snapshot`), and the room has to hear that at once rather
- * than extrapolate a second further on the heartbeat.
+ * `waiting` and `playing` are the start and end of a host-side stall, which
+ * guests must hear about at once rather than extrapolate through.
  */
 const ANCHOR_EVENTS = ['play', 'pause', 'seeked', 'playing', 'waiting'] as const;
 
@@ -91,13 +75,9 @@ export class HostState {
 	}
 
 	/**
-	 * How far the room's clock runs ahead of this element's, in seconds.
-	 *
-	 * `mediaTime` on the wire is a position in the stream guests play. A host
-	 * playing the file straight off disk is on the file's own timeline, which
-	 * starts later than the stream's by the stream's lead-in
-	 * (`Origin.leadInSec`), so every time that crosses the wire is converted
-	 * here, in both directions. Zero when the host plays the stream itself.
+	 * Seconds added to this element's time to get `mediaTime` on the wire, which
+	 * is a position in the stream guests play. A host playing the file off disk
+	 * is behind that by `Origin.leadInSec`; zero when it plays the stream itself.
 	 */
 	get leadInSec(): number {
 		return this.leadIn;
@@ -110,9 +90,7 @@ export class HostState {
 	start(): void {
 		if (this.timer !== null) return;
 		for (const e of ANCHOR_EVENTS) this.video.addEventListener(e, this.onAnchor);
-		// The heartbeat is not just liveness: it re-anchors mediaTime against the
-		// host clock every second, so a guest's extrapolation error can never
-		// accumulate for longer than that.
+		// The heartbeat bounds how long a guest's extrapolation error can accumulate.
 		this.timer = setInterval(() => this.emit(), HEARTBEAT_MS);
 		this.emit();
 	}
@@ -125,22 +103,12 @@ export class HostState {
 		}
 	}
 
-	/**
-	 * The current truth as a sendable message.
-	 *
-	 * Mints a new seq on every call, so the result is always safe to hand to
-	 * anyone -- including a guest that reconnected and whose GuestSync has
-	 * already seen a higher seq. This is a message factory, not a UI read.
-	 */
+	/** Mints a new seq on every call. */
 	snapshot(): State {
 		return {
 			t: 'state',
-			// Advancing, not merely unpaused. A host whose element is buffering
-			// (slow disk, an encoder behind on a tier-2 film) is `paused === false`
-			// at a frozen currentTime, and a heartbeat saying "playing, at 100.0"
-			// every second had guests extrapolate to 101, hard-seek back to 100,
-			// and do it again a second later for as long as the stall ran. While
-			// the host is not moving, nobody should be.
+			// Advancing, not merely unpaused: a buffering host is `paused === false`
+			// at a frozen currentTime, and guests must not extrapolate past it.
 			playing: !this.video.paused && this.video.readyState >= HAVE_FUTURE_DATA,
 			mediaTime: this.video.currentTime + this.leadIn,
 			atHostClock: nowMs(),
@@ -148,16 +116,11 @@ export class HostState {
 		};
 	}
 
-	/**
-	 * A guest asked; the host decides. Note that mediaTime is honoured only for a
-	 * seek: a guest's playhead is a follower's estimate, so letting play/pause
-	 * carry it would let a lagging guest drag the room's position backwards.
-	 */
+	/** mediaTime is honoured only for a seek, so a lagging guest's play/pause cannot move the room. */
 	applyIntent(i: Intent): void {
 		switch (i.action) {
 			case 'play':
-				// An explicit play overrides the barrier's brake; it must not be
-				// undone by a later resume().
+				// An explicit play overrides the barrier's brake.
 				this.autoPaused = false;
 				this.play();
 				break;
@@ -172,15 +135,13 @@ export class HostState {
 			default:
 				return;
 		}
-		// A seek only fires `seeked` once it completes, which can be hundreds of
-		// ms. Emit now so the room moves together, and again when it lands.
+		// `seeked` only fires once the seek completes, so emit now as well.
 		this.emit();
 	}
 
 	/**
 	 * The readiness barrier's brake. Only a pause that actually stopped playback
-	 * is resumable: if the host had already paused deliberately, the barrier
-	 * lifting must not start the movie behind their back.
+	 * is resumable, so the barrier lifting never undoes a deliberate pause.
 	 */
 	pause(): void {
 		if (this.video.paused) return;
@@ -197,9 +158,8 @@ export class HostState {
 	}
 
 	private play(): void {
-		// Rejects under the autoplay policy until the host has interacted with the
-		// page. The `pause` event that follows re-broadcasts the true state, so
-		// there is nothing to do here but not throw.
+		// Rejects under the autoplay policy; the `pause` event that follows
+		// re-broadcasts the true state.
 		void this.video.play().catch(() => undefined);
 	}
 
@@ -241,15 +201,10 @@ export class GuestSync {
 			clearInterval(this.timer);
 			this.timer = null;
 		}
-		// Never leave a nudge on an element we no longer steer.
 		this.setRate(1);
 	}
 
-	/**
-	 * Forget the host we were following. `seq` is minted per host page, so a new
-	 * page starts again at 1, and without this every state it sent would lose to
-	 * the last one its predecessor did for as long as that predecessor ran.
-	 */
+	/** For a new host page: `seq` restarts at 1 there and would lose to the old page's last. */
 	reset(): void {
 		this.state = null;
 		this.seekFrom = null;
@@ -258,38 +213,24 @@ export class GuestSync {
 
 	apply(s: State): void {
 		if (!isState(s)) return;
-		// Equal seq is a duplicate, not new information: the host mints seq and
-		// atHostClock together, so re-applying it would anchor to a stale reading.
+		// Equal seq is a duplicate: the host mints seq and atHostClock together.
 		if (this.state && s.seq <= this.state.seq) return;
 		this.state = s;
 		this.correct();
 	}
 
-	/**
-	 * The state whose hard seek is in flight, so a seek that lands while the
-	 * element is still seeking can be told apart from drift measured against a
-	 * target the element already reads as current.
-	 */
+	/** The state whose hard seek is in flight, so a newer seek by the host can be told apart from it. */
 	private seekFrom: State | null = null;
 
 	private correct(): void {
 		const s = this.state;
 		if (!s) return;
-		// Play and pause are honoured before anything that could defer them. The
-		// seeking guard below used to sit in front of this, and a seek whose
-		// target the host was slow to serve (a cold rung, a far corner of the
-		// file) held every later state back for as long as the fetch took - an
-		// authoritative pause included, so the room stopped and this element
-		// played on for up to a minute. Nothing about play/pause depends on the
-		// playhead being settled.
+		// Before the seeking guard: a slow seek must not hold back a pause.
 		if (this.video.readyState < HAVE_METADATA) return;
 		this.follow(s);
 
-		// currentTime already reads as the target of an in-flight seek, so
-		// measuring against it would stack a second seek on top of the first.
-		// Only a *different* seek may interrupt one: the host moved again, which
-		// shows as the state's own position jumping away from where the one we
-		// are seeking for said it would be by now.
+		// currentTime already reads as the target of the in-flight seek, so only a
+		// different seek by the host may interrupt it.
 		if (this.video.seeking) {
 			if (this.seekFrom && this.supersedes(s, this.seekFrom)) {
 				this.seekFrom = s;
@@ -299,16 +240,8 @@ export class GuestSync {
 		}
 		this.seekFrom = null;
 
-		// Extrapolating against atHostClock needs a *measured* offset. Until the
-		// first pong lands ClockSync reports 0, so hostNow() is our own clock --
-		// and two machines' epoch clocks routinely differ by seconds or minutes.
-		// `elapsed` would then be that skew, and the hard-seek branch would obey
-		// it and jump us somewhere arbitrary (and make Shaka fetch the segments
-		// to match) before the pong arrives to undo it. This is the normal path
-		// through a join, not a corner: the host pushes state on channel open,
-		// while the first pong is a full round trip behind it. Honour play/pause
-		// and leave the playhead alone for that one RTT. A paused state does not
-		// extrapolate, so it is unaffected.
+		// Until the first pong hostNow() is our own clock, and the skew between
+		// two machines would read as a hard seek. A paused state does not extrapolate.
 		if (s.playing && this.clock.samples === 0) return;
 
 		const target = this.targetOf(s);
@@ -321,32 +254,20 @@ export class GuestSync {
 			this.seekFrom = s;
 			this.video.currentTime = clampToMedia(this.video, target);
 		} else if (s.playing && mag >= DEADBAND_SEC) {
-			// Converges a 0.5s error in 10s, inaudibly. Sign follows err: behind
-			// (err > 0) means speed up.
+			// Converges a 0.5s error in 10s. Behind (err > 0) means speed up.
 			this.setRate(1 + clamp(err, -MAX_NUDGE, MAX_NUDGE));
 		} else {
-			// A rate nudge does nothing to a paused element, and would then apply
-			// itself to the first moments of the next play. Keep it at 1.
 			this.setRate(1);
 		}
 	}
 
-	/**
-	 * Where the host is now, per `s`. The one place seconds and milliseconds
-	 * meet: atHostClock and hostNow() are ms; mediaTime and currentTime are
-	 * seconds.
-	 */
+	/** Where the host is now, per `s`. The one place seconds and milliseconds meet. */
 	private targetOf(s: State): number {
 		const elapsedSec = (this.clock.hostNow() - s.atHostClock) / 1000;
 		return s.playing ? s.mediaTime + elapsedSec : s.mediaTime;
 	}
 
-	/**
-	 * Whether `next` describes a new seek rather than `from` a moment later. The
-	 * host's heartbeat advances mediaTime with playback, so the comparison is
-	 * against where `from` predicts the host would be at `next`'s clock reading,
-	 * and only a jump wider than the hard-seek threshold counts.
-	 */
+	/** Whether `next` is a new seek rather than `from` a moment later, allowing for playback between. */
 	private supersedes(next: State, from: State): boolean {
 		if (next === from) return false;
 		const elapsedSec = from.playing ? (next.atHostClock - from.atHostClock) / 1000 : 0;
@@ -354,11 +275,7 @@ export class GuestSync {
 		return Math.abs(next.mediaTime - predicted) >= HARD_SEEK_SEC;
 	}
 
-	/**
-	 * Re-asserts the host's play/pause every tick rather than only on change: a
-	 * guest's play() can be refused by the autoplay policy, and re-asserting is
-	 * what makes the room recover the instant the user touches the page.
-	 */
+	/** Runs every tick, not only on change: the autoplay policy can refuse play(), so it is retried. */
 	private follow(s: State): void {
 		if (!s.playing) {
 			if (!this.video.paused) this.video.pause();
@@ -375,8 +292,7 @@ export class GuestSync {
 	}
 
 	private setRate(rate: number): void {
-		// Assigning fires ratechange; skip the no-op writes the deadband produces
-		// four times a second.
+		// Assigning fires ratechange, so skip no-op writes.
 		if (Math.abs(this.video.playbackRate - rate) < 1e-4) return;
 		this.video.playbackRate = rate;
 	}
@@ -384,15 +300,6 @@ export class GuestSync {
 
 type PeerHealth = { name: string; blocking: boolean; at: number };
 
-/**
- * A guest the barrier is holding the room for, carrying both of its identities.
- *
- * The name is what a sentence about this guest needs; the id is what deciding
- * who to say that sentence to needs. This used to report only the name, which
- * left the caller with a list it could not attribute - and the caller then fed
- * those names back into a map keyed by id, so every lookup missed and every
- * banner in the app read "Waiting for a guest" no matter who it was waiting for.
- */
 export type BlockedPeer = { peerId: string; name: string };
 
 function samePeers(a: readonly BlockedPeer[], b: readonly BlockedPeer[]): boolean {
@@ -402,12 +309,9 @@ function samePeers(a: readonly BlockedPeer[], b: readonly BlockedPeer[]): boolea
 }
 
 /**
- * Auto-pauses the room while any guest is running out of buffer, so a slow guest
- * is visible instead of silently desynced (PLAN.md 7, Phase 3).
- *
- * The 1s/5s gap is hysteresis, not sloppiness. A single threshold would trip and
- * clear on every jitter of one guest's buffer, and each transition is a pause and
- * a resume for everyone: the flapping would be worse than the stall it fixes.
+ * Auto-pauses the room while any guest is running out of buffer. The 1s/5s gap
+ * is hysteresis: a single threshold would pause and resume everyone on every
+ * jitter of one guest's buffer.
  */
 export class ReadinessBarrier {
 	private readonly onPause: (waitingOn: BlockedPeer[]) => void;
@@ -428,9 +332,8 @@ export class ReadinessBarrier {
 		this.onPause = opts.onPause;
 		this.onResume = opts.onResume;
 		this.enabled = opts.enabled ?? true;
-		// A guest that goes silent while blocking would otherwise hold the room
-		// paused until the transport notices it left, which is an ICE timeout away.
-		// Nothing else ticks here, so the sweep needs its own timer.
+		// Without the sweep a guest that goes silent while blocking holds the
+		// room until the transport notices it left, an ICE timeout away.
 		this.timer = setInterval(() => this.sweep(), HEARTBEAT_MS);
 	}
 
@@ -440,13 +343,8 @@ export class ReadinessBarrier {
 	}
 
 	/**
-	 * An explicit play through the hold. The room stops waiting, and stays that
-	 * way until everyone has caught up or the room seeks (`rearm`): re-engaging
-	 * on the next status tick would pause the film a second after someone
-	 * deliberately started it.
-	 *
-	 * Returns whether there was a hold to override, so the caller knows whether
-	 * a banner needs taking down.
+	 * An explicit play through the hold. The room stops waiting until everyone
+	 * has caught up or the room seeks (`rearm`). Returns whether a hold was lifted.
 	 */
 	override(): boolean {
 		if (!this.engaged || this.overridden) return false;
@@ -455,23 +353,11 @@ export class ReadinessBarrier {
 		return true;
 	}
 
-	/**
-	 * A seek ends whatever an override forgave. The override was a decision
-	 * about the stall on screen when somebody pressed play; a seek puts the
-	 * whole room somewhere nobody has loaded yet, and a guest who cannot keep
-	 * up there is a new stall, not the old one. Holding the override through it
-	 * let the film run on with a guest silently left behind - a room started
-	 * during its opening hold and then seeked never waited for anyone again.
-	 */
+	/** A seek ends an override: a guest who cannot keep up at the new position is a new stall. */
 	rearm(): void {
 		if (!this.overridden) return;
 		this.overridden = false;
-		// Every verdict on file is about buffers at the position the room just
-		// left. Evaluating them here re-paused the room at the instant of the
-		// seek on a straggler's last pre-seek report, before anyone had loaded a
-		// frame of the new position. The next report from each guest decides;
-		// until then nobody is blocking, which `evaluate` reads as a resume for a
-		// hold the override had already lifted - a no-op.
+		// Verdicts on file describe the position the room just left.
 		for (const p of this.peers.values()) p.blocking = false;
 		this.evaluate();
 	}
@@ -497,9 +383,7 @@ export class ReadinessBarrier {
 		p.name = name || peerId;
 		p.at = now;
 
-		// A player that has not built a buffer range yet reports NaN. That is not
-		// evidence either way, so keep the peer's last verdict instead of
-		// inventing one -- but the report still proves it is alive.
+		// NaN means no buffer range yet: keep the last verdict, but count it as alive.
 		if (atEnd) {
 			p.blocking = false;
 		} else if (Number.isFinite(bufferedAhead)) {
@@ -522,7 +406,6 @@ export class ReadinessBarrier {
 		this.evaluate();
 	}
 
-	/** Releases the staleness sweep. Not in the Phase 3 spec; a timer needs an owner. */
 	stop(): void {
 		if (this.timer !== null) {
 			clearInterval(this.timer);
@@ -553,8 +436,7 @@ export class ReadinessBarrier {
 			return;
 		}
 		if (this.overridden) return;
-		// Re-fire while engaged when the list itself changes, so "Waiting for
-		// Jamie" becomes "Waiting for Sam" rather than going stale.
+		// Re-fire while engaged when the list itself changes.
 		if (this.engaged && samePeers(on, this.announced)) return;
 		this.engaged = true;
 		this.announced = on;

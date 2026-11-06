@@ -1,14 +1,7 @@
 /**
- * The `syncstream://` scheme plugin (PLAN.md 4.2, Phase 2).
- *
- * Shaka asks for a URI; we hand back bytes. Shaka does not learn that there is
- * no HTTP here, and in exchange we keep its buffer manager, seek logic, ABR and
- * browser quirk table. This file is a URI parser and a promise. It is not a
- * player, and nothing here may grow into one.
- *
+ * The `syncstream://` scheme plugin: Shaka asks for a URI and gets bytes back.
  * The fetcher is module-global because `registerScheme` is itself global state
- * on NetworkingEngine. Mirroring that honestly beats pretending otherwise: a
- * guest has exactly one host, and a second registration replaces the first.
+ * on NetworkingEngine; a second registration replaces the first.
  */
 
 import shaka from 'shaka-player/dist/shaka-player.compiled.js';
@@ -16,22 +9,11 @@ import { SCHEME } from '$lib/media/manifest';
 import { INIT_SEGMENT, type Track } from '$lib/protocol/control';
 
 /**
- * Resolves segment bytes, or rejects. Implementations turn this into a `segReq`
- * on the control channel and await the framed reply on the data channel. The
- * signal fires when Shaka aborts (a seek away from an in-flight range), which
- * the caller turns into a `segCancel` so the host stops sending.
+ * Resolves segment bytes, or rejects. The signal fires when Shaka aborts.
  *
- * **The fetcher must enforce its own deadline.** Settling is not optional: a
- * fetcher that neither resolves nor rejects hangs Shaka forever. Because we
- * register with progressSupport=false (see below), NetworkingEngine applies
- * *none* of `retryParameters.timeout`, `connectionTimeout` or `stallTimeout` to
- * this plugin -- verified against shaka-player 5.2.1, which skips those timers
- * entirely for schemes without progress support. So a `segReq` the host never
- * answers (dropped frame, host stalled encoding a cold rung, mesh peer vanished
- * mid-transfer) yields no timeout, no retry and no error: the guest's buffer
- * drains and playback stops permanently, and under the Phase 3 readiness
- * barrier that one unanswered request pauses the entire room indefinitely.
- * Rejecting on a deadline turns that into a RECOVERABLE error Shaka retries.
+ * The fetcher must enforce its own deadline: with progressSupport=false,
+ * NetworkingEngine (shaka-player 5.2.1) applies none of its request timeouts,
+ * so a fetcher that never settles hangs Shaka. A rejection is retried.
  */
 export type SegmentFetcher = (
 	repId: number,
@@ -40,13 +22,9 @@ export type SegmentFetcher = (
 	signal: AbortSignal
 ) => Promise<Uint8Array>;
 
-// The one URI shape, and the read side of it: manifest.ts writes exactly this
-// into its SegmentTemplate, from the same SCHEME, so the two cannot drift.
-//
-// `rep` lands in the authority position, which keeps the URI absolute under
-// Shaka's RFC 3986 resolution against the manifest URI. Nothing else relies on
-// it. Digits only: $Number$ is never negative, and the init sentinel is spelled
-// `init` rather than `seg/-1` so the URI stays readable in a network log.
+// The read side of the URI shape manifest.ts writes. `rep` sits in the
+// authority position, which keeps the URI absolute when Shaka resolves it
+// against the manifest URI.
 const URI_RE = new RegExp(`^${SCHEME}://rep/(\\d+)/(video|audio)/(?:init|seg/(\\d+))$`);
 
 export function parseSegmentUri(
@@ -70,10 +48,7 @@ function abortedError(): shaka.util.Error {
 	);
 }
 
-/**
- * RECOVERABLE and NETWORK so Shaka's retry logic applies: a `segErr` is usually
- * a transient host-side miss, not a dead stream.
- */
+/** RECOVERABLE and NETWORK so Shaka's retry logic applies. */
 function fetchError(uri: string, cause: unknown, requestType: number): shaka.util.Error {
 	return new shaka.util.Error(
 		shaka.util.Error.Severity.RECOVERABLE,
@@ -86,21 +61,10 @@ function fetchError(uri: string, cause: unknown, requestType: number): shaka.uti
 }
 
 /**
- * Remembers which of a fetcher's rejections happened while `during()` held, so
- * a player error can be traced to them afterwards.
- *
- * It exists because the obvious test is wrong. When the cause of a failed
- * fetch is already on screen by name (the host's link has died), the player's
- * own report of it is the same event told again, worse, and should not be
- * shown. But asking "is the cause still true?" when the player's error event
- * fires does not work: Shaka holds a streaming failure back behind a backoff
- * before reporting it, by seconds and by more each time, so the event for a
- * fetch that failed during an outage routinely arrives after the outage is
- * over. The question has to be asked when the fetch fails, and the answer
- * carried to the event. The rejection itself carries it: `fetchError` hands
- * Shaka the very object the fetcher threw, and Shaka hands it back.
- *
- * `caused(err)` is true for a player error whose fetch is one of those.
+ * Remembers which of a fetcher's rejections happened while `during()` held;
+ * `caused(err)` is true for a player error whose fetch was one of them.
+ * `during()` is checked when the fetch fails because Shaka reports a streaming
+ * failure only after a backoff, by which time it may no longer hold.
  */
 export function rememberFailuresWhile(
 	fetch: SegmentFetcher,
@@ -136,9 +100,7 @@ async function run(
 ): Promise<shaka.extern.Response> {
 	let bytes: Uint8Array;
 	try {
-		// Racing the signal makes Shaka's abort contract ours to honour rather
-		// than every fetcher's: abort() must reject promptly with
-		// OPERATION_ABORTED even if the fetcher is slow to unwind its own state.
+		// abort() must reject promptly, even if the fetcher is slow to unwind.
 		bytes = await Promise.race([
 			fetch(parsed.repId, parsed.track, parsed.segIdx, signal),
 			aborts(signal)
@@ -151,8 +113,7 @@ async function run(
 	return {
 		uri,
 		originalUri: uri,
-		// Reassembled segments are frequently subarray views; toArrayBuffer only
-		// copies when the view is partial.
+		// Only copies when `bytes` is a partial view.
 		data: shaka.util.BufferUtils.toArrayBuffer(bytes),
 		headers: {},
 		originalRequest: request,
@@ -192,14 +153,9 @@ const plugin: shaka.extern.SchemePlugin = (uri, request, requestType) => {
 
 export function registerSyncStreamScheme(fetch: SegmentFetcher): void {
 	fetcher = fetch;
-	// progressSupport stays false: we resolve whole segments rather than
-	// streaming them, so NetworkingEngine's own end-to-end timing is the honest
-	// throughput sample for the ABR estimator. The price is that Shaka arms no
-	// request timers at all for this scheme, which is why SegmentFetcher above
-	// makes the deadline the fetcher's contractual obligation. Flipping this to
-	// true is not the fix: the connection timer is only cleared by a progress
-	// event, so a plugin that resolves whole segments and never reports progress
-	// would have every slow-but-healthy segment aborted at connectionTimeout.
+	// progressSupport stays false: segments resolve whole, and with it true a
+	// slow one would be aborted at connectionTimeout, which only a progress
+	// event clears. The cost is no request timers at all (see SegmentFetcher).
 	shaka.net.NetworkingEngine.registerScheme(SCHEME, plugin);
 }
 

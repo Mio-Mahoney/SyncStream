@@ -1,16 +1,10 @@
 /**
- * Shared media contracts.
- *
- * These types are the seam between the probe (PLAN.md 4.3), the host origin
- * (4.1), the manifest, and the Phase 4 transcoder (4.5). They are declared in
- * one place because the CMAF contract -- every rung shares segment boundaries
- * and timescale with rep 0 -- is a cross-module invariant, and an invariant
- * split across four files is an invariant nobody maintains.
+ * Types shared by the probe, the host origin, the manifest and the transcode
+ * ladder. Every rung shares rep 0's segment boundaries and timescale.
  */
 
 import type { Fault, FaultCode, Track } from '$lib/protocol/control';
 
-/** PLAN.md 4.3: probe and tier, not fail-loudly. */
 export type Tier = 'direct' | 'transcode' | 'reject';
 
 /** What we must do to a track to make it playable in a browser. */
@@ -27,11 +21,7 @@ export type VideoTrackInfo = {
 	height: number;
 	fps: number;
 	bitrate: number;
-	/**
-	 * The longest span between consecutive sync samples (or from the last one
-	 * to the end of the track), in seconds. Segments can only cut at sync
-	 * samples, so this is the widest segment the file can force on the grid.
-	 */
+	/** Longest gap between sync samples, or from the last one to the end, in seconds. */
 	maxRapGapSec: number;
 	/** Raw avcC/hvcC decoder config, needed to configure a VideoDecoder. */
 	description?: Uint8Array;
@@ -51,11 +41,7 @@ export type AudioTrackInfo = {
 
 export type TrackInfo = VideoTrackInfo | AudioTrackInfo;
 
-/**
- * PLAN.md 4.8: feature-detect, never UA-sniff. Every capability claim rots, so
- * we ask the browser rather than assume, and surface the answers in the probe
- * so failure messages can be specific.
- */
+/** Feature-detected, never UA-sniffed. */
 export type Capabilities = {
 	mediaSource: boolean;
 	managedMediaSource: boolean;
@@ -68,12 +54,9 @@ export type Capabilities = {
 
 export type ProbeResult = {
 	tier: Tier;
-	/** Human-readable and specific. Names the actual cause, never "unsupported". */
+	/** Human-readable, and names the actual cause. */
 	reason: string;
-	/**
-	 * The cause, as a code a screen can branch on. 'unknown' is never a
-	 * rejection's code; for a playable file it is simply unused.
-	 */
+	/** 'unknown' only for a playable file; a rejection always has a real code. */
 	code: FaultCode;
 	/** What the host can do about a rejection, when there is something. */
 	remedy?: string;
@@ -86,7 +69,6 @@ export type ProbeResult = {
 	capabilities: Capabilities;
 };
 
-/** PLAN.md 4.5. The ladder is data, so changing it is a config change. */
 export type Rung = {
 	id: number;
 	label: string;
@@ -100,9 +82,8 @@ export type Rung = {
 };
 
 /**
- * PLAN.md 4.5. H.264 for every encoded rung: it is the only codec with
- * universally available hardware encode, and we encode in realtime on a
- * machine that is simultaneously a participant.
+ * H.264 for every encoded rung: it is the only codec with universally available
+ * hardware encode, and the host encodes in realtime while also playing the film.
  */
 export const LADDER: readonly Rung[] = [
 	{ id: 0, label: 'native', width: null, height: null, videoBitrate: 0, encoded: false },
@@ -113,7 +94,6 @@ export const LADDER: readonly Rung[] = [
 
 export const NATIVE_REP = 0;
 
-/** A rejected probe as the Fault every screen renders it through. */
 export function probeFault(p: ProbeResult): Fault {
 	return p.remedy
 		? { code: p.code, detail: p.reason, remedy: p.remedy }
@@ -123,27 +103,22 @@ export function probeFault(p: ProbeResult): Fault {
 /** One segment's placement on the timeline, in `timescale` units. */
 export type SegmentEntry = {
 	index: number;
-	/** Decode/presentation start, in timescale units. */
 	time: number;
-	/** Duration in timescale units. */
 	duration: number;
 };
 
 /**
- * The segment index for one track. Every representation of a track shares this
- * index: identical boundaries, identical timescale. That is the CMAF contract
- * from PLAN.md 4.1 and the reason rung switching works at all.
+ * The segment index for one track. Every representation of the track shares it:
+ * identical boundaries, identical timescale. Rung switching depends on that.
  */
 export type TrackIndex = {
 	track: Track;
 	timescale: number;
 	durationSec: number;
 	/**
-	 * The media time, in timescale units, that the file's edit list presents as
-	 * zero. Segment times are raw media times; this is the manifest's
-	 * `presentationTimeOffset`. It is the edit list's start, moved back to the
-	 * keyframe that start depends on (see `Origin.leadInSec`). Zero when the
-	 * track has no edit to honour.
+	 * The raw media time presented as zero, in timescale units: the manifest's
+	 * `presentationTimeOffset`. It is the edit list's start moved back to its
+	 * keyframe (see `Origin.leadInSec`), or zero with no edit to honour.
 	 */
 	presentationOffset: number;
 	/**
@@ -151,7 +126,7 @@ export type TrackIndex = {
 	 * Past the last segment's end by the reorder delay when there are B-frames.
 	 */
 	presentationEnd: number;
-	/** How long the edit list says the track plays for, or null if it does not say. */
+	/** From the edit list; null if it does not say. */
 	presentationDurationSec: number | null;
 	segments: SegmentEntry[];
 };
@@ -176,44 +151,31 @@ export type ManifestInput = {
 };
 
 /**
- * The host's origin, as seen by everything that serves bytes: the control
- * channel handler and the Phase 5 mesh. Whether a segment is a passthrough
- * slice of the user's file or a freshly encoded rung is entirely this
- * interface's problem and nobody else's.
+ * The host's origin, as seen by everything that serves bytes. Callers cannot
+ * tell a passthrough slice of the film from a freshly encoded rung.
  */
 export type Origin = {
-	/** The DASH MPD, already generated. */
 	readonly mpd: string;
 	readonly durationSec: number;
 	/**
-	 * Seconds of film the stream presents ahead of where the file's own edit
-	 * list starts, because the edit begins partway through a GOP and the stream
-	 * has to begin at its keyframe (source.ts `leadIn`). The stream's clock
-	 * reads this much more than a <video> playing the file directly, at the same
-	 * frame. Zero for nearly every file.
+	 * Seconds of film the stream presents before the file's edit list starts,
+	 * when the edit begins mid-GOP and the stream has to begin at the keyframe
+	 * (source.ts `leadIn`). At the same frame, the stream's clock reads this
+	 * much more than a <video> playing the file directly. Usually zero.
 	 */
 	readonly leadInSec: number;
 
 	getInit(repId: number, track: Track): Promise<Uint8Array>;
 	getSegment(repId: number, track: Track, segIdx: number): Promise<Uint8Array>;
-	/**
-	 * The caller of a `getSegment` no longer wants it. Drops an encode job
-	 * nobody else is waiting on before it starts (see Ladder.release); nothing
-	 * else to undo for a passthrough slice.
-	 */
+	/** The caller of a `getSegment` no longer wants it. See Ladder.release. */
 	release(repId: number, track: Track, segIdx: number): void;
 	/**
-	 * How many segments the track's grid holds, so a request can be checked
-	 * against the exact index rather than a duration-derived guess. Every rep
-	 * of a track shares the grid (the CMAF invariant), so this is per track.
+	 * The exact number of segments in the track's grid, never derived from
+	 * duration. Every rep of a track shares the grid, so this is per track.
 	 */
 	segmentCount(track: Track): number;
 
-	/**
-	 * Rungs currently safe to advertise. A rung appears here only once its
-	 * leading segments are warm, so Shaka's ABR estimator never reads encode
-	 * latency as network congestion (PLAN.md 4.2).
-	 */
+	/** Rungs whose leading segments are warm. See Ladder.availableRungs. */
 	availableRungs(): number[];
 	onRungsChanged(cb: (rungs: number[]) => void): void;
 
@@ -222,5 +184,5 @@ export type Origin = {
 
 export const SEGMENT_TARGET_SEC = 4;
 
-/** LRU cap for produced segments on the host (PLAN.md 7, Phase 2). */
+/** LRU cap for produced segments on the host. */
 export const SEGMENT_CACHE_BYTES = 200 * 1024 * 1024;

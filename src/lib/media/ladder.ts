@@ -1,14 +1,7 @@
 /**
- * ABR ladder (PLAN.md 4.5, 4.4, 4.3 tier 2; Phase 4).
- *
- * Rungs are generated from rep 0's own CMAF segments, never from the user's
- * file: rung R's segment N is rep 0's segment N run through decode -> encode ->
- * mux. That is what makes the PLAN.md 4.1 CMAF contract hold by construction --
- * identical boundaries, identical timescale, keyframe aligned, because rep 0
- * already is -- instead of holding because two independent parsers agreed.
- *
- * Everything here is lazy. A rung that nobody watches costs nothing, which is
- * the whole reason PLAN.md 4.5 can afford a 360p floor.
+ * ABR ladder. Rung R's segment N is rep 0's segment N run through decode ->
+ * encode -> mux, never a second cut of the film, so every rung shares rep 0's
+ * boundaries and timescale by construction. Encoding is lazy.
  */
 
 import type { Track } from '$lib/protocol/control';
@@ -30,11 +23,7 @@ import type {
 	VideoJobSpec
 } from './worker/encode.worker';
 
-/**
- * The half of source.ts the ladder consumes, structurally: rep 0's bytes are the
- * transcoder's input and that is the entire coupling. No segment index, no file
- * handle, no second parse of the user's file.
- */
+/** The part of source.ts the ladder consumes: rep 0's bytes are the transcoder's only input. */
 export type LadderSource = {
 	getInit(track: Track): Promise<Uint8Array>;
 	getSegment(track: Track, segIdx: number): Promise<Uint8Array>;
@@ -44,34 +33,26 @@ export type Ladder = {
 	/**
 	 * Rungs safe to put in the manifest. A rung appears only once its leading
 	 * segments are encoded, so Shaka's ABR estimator never reads encode latency
-	 * as low throughput and downshifts away from a rung that is actually fine
-	 * (PLAN.md 4.2).
+	 * as low throughput.
 	 */
 	availableRungs(): number[];
 	onRungsChanged(cb: (rungs: number[]) => void): () => void;
 	/**
-	 * Resolves once encoder support has been probed, which is what fixes the
-	 * codec strings in the manifest. Fast (a few isConfigSupported calls); it
-	 * does not wait for any encoding. Await it before the first MPD.
+	 * Resolves once encoder support has been probed, which fixes the codec
+	 * strings in the manifest. Does not wait for any encoding. Await it before
+	 * the first MPD.
 	 */
 	ready(): Promise<void>;
-	/**
-	 * What this rep will actually be, once known. Null when the rep does not
-	 * exist on this device. The ladder owns this because the ladder is what
-	 * picked the encoder config, and the manifest must not guess it.
-	 */
+	/** What this rep will be, once known. Null when it does not exist on this device. */
 	representation(repId: number, track: Track): RepresentationInfo | null;
 	getInit(repId: number, track: Track): Promise<Uint8Array>;
 	getSegment(repId: number, track: Track, segIdx: number): Promise<Uint8Array>;
 	/** This segment is wanted soon. Pre-generates ahead of the playhead. */
 	note(repId: number, track: Track, segIdx: number): void;
 	/**
-	 * One `getSegment` caller no longer wants its answer. A job nobody is
-	 * waiting on that has not started yet is dropped from the queue, so a
-	 * guest's seek away (or departure) does not leave the encoder spending the
-	 * host's CPU on segments nobody will play. A job the host's own player or
-	 * another guest still wants, or one already on a worker, is untouched; the
-	 * warm-up and lookahead jobs were never anybody's demand and stay queued.
+	 * One `getSegment` caller no longer wants its answer. A queued job with no
+	 * other waiters is dropped. A job already on a worker is untouched, and so
+	 * are warm-up and lookahead jobs, which nobody was waiting on anyway.
 	 */
 	release(repId: number, track: Track, segIdx: number): void;
 	close(): void;
@@ -80,13 +61,12 @@ export type Ladder = {
 /** Hardware encoders run well above realtime, so a few segments of lead is enough. */
 const LOOKAHEAD_SEGMENTS = 3;
 
-/** How much of a rung must exist before it is advertised (PLAN.md 4.2). */
+/** How much of a rung must exist before it is advertised. */
 const WARM_SEGMENTS = 2;
 
 /**
- * Encoded rungs are small next to rep 0's passthrough segments, and rep 0 owns
- * the bulk of SEGMENT_CACHE_BYTES. A quarter of the budget is roughly 40 encoded
- * segments, far more than the working set of a playhead plus its lead.
+ * Encoded rungs are small next to rep 0's passthrough segments. A quarter of
+ * rep 0's cap is far more than the working set of a playhead plus its lead.
  */
 const ENCODED_CACHE_BYTES = Math.floor(SEGMENT_CACHE_BYTES / 4);
 
@@ -125,16 +105,8 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 	const videoTranscode = probe.videoAction === 'transcode';
 	const audioTranscode = probe.audioAction === 'transcode';
 
-	/**
-	 * Where pre-generation stops: the last segment the source has. The source
-	 * owns the index and this is one number read off it, not a second copy of
-	 * it; all it buys is not queueing work past the end of the movie.
-	 *
-	 * It used to be guessed from the duration over the target segment length,
-	 * which is only good for a grid cut near the target. A stream's own pieces
-	 * need not be: at two seconds apiece the guess stopped warming rungs
-	 * half-way through the film.
-	 */
+	// The last segment the source has, read off its index. Never guessed from
+	// duration: a stream's grid need not be cut near the target length.
 	const maxSegIdx = Math.max(0, lastSegIdx);
 
 	const cache = new Map<string, Uint8Array>();
@@ -164,9 +136,6 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 	/* ------------------------------------------------------------ capability - */
 
 	async function resolveConfigs(): Promise<void> {
-		// Feature-detect, never UA-sniff, and never trust a cached claim over the
-		// browser's own answer (PLAN.md 4.8). The probe's capability flags say
-		// whether to bother asking; isConfigSupported is what actually decides.
 		if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined') return;
 
 		if (video) {
@@ -206,9 +175,8 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 	/* ------------------------------------------------------------- warm-up --- */
 
 	async function warmUp(): Promise<void> {
-		// Rep 0 is advertised from the start whatever happens -- it is the only rep
-		// ABR cannot switch away from -- but when it is a transcode it still wants
-		// a head start, or time-to-first-frame pays for the first encode.
+		// Rep 0 is advertised from the start regardless, but when it is a transcode
+		// it wants a head start so the first frame does not wait on the first encode.
 		if (videoTranscode && configs.has(NATIVE_REP)) {
 			await request(NATIVE_REP, 'video', focus, PRIORITY_WARM).catch(() => null);
 		}
@@ -216,23 +184,14 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 			await request(NATIVE_REP, 'audio', focus, PRIORITY_WARM).catch(() => null);
 		}
 
-		// Straight away, not deferred until somebody asks for a segment - that
-		// was tried and measured (scale.spec's fetch trace): a guest's first pick
-		// is the lowest WARM rung, Shaka's untested-link estimate being 1 Mbps,
-		// so the first frame waits on the bottom rung becoming selectable, which
-		// is this whole loop finishing. Starting it later only moved the first
-		// frame later by the same amount.
-		// Top-down: 720p, then 480p, then 360p. Rep 0 is always in the set, so
-		// this order makes every advertised set a contiguous prefix of the
-		// ladder -- the only shape Shaka's numeric restrictions window can
-		// express exactly (applyRungRestrictions in shaka/config.ts). The old
-		// order was cheapest-first, to raise the 360p stall floor sooner, but it
-		// spent the whole warm-up advertising a set with 720p missing from the
-		// middle, and a cold rung inside the window stays selectable: guests
-		// downshifted onto rung 1 while the host advertised [0, 2, 3]. An
-		// honest advertisement beats an early floor the window cannot state;
-		// until the floor arrives, the Phase 3 barrier is what holds a starved
-		// guest, which is its job.
+		// Started at once, not on first request: a guest's first pick is the lowest
+		// warm rung (Shaka's untested-link estimate is 1 Mbps), so its first frame
+		// waits on this whole loop.
+		//
+		// Top-down: 720p, then 480p, then 360p. Rep 0 is always in the set, so every
+		// advertised set is a contiguous prefix of the ladder, the only shape
+		// Shaka's restrictions window can express exactly (applyRungRestrictions in
+		// shaka/config.ts). A cold rung inside the window would stay selectable.
 		const order = [...configs.keys()].filter((id) => id !== NATIVE_REP).sort((a, b) => a - b);
 		for (const rungId of order) {
 			if (closed) return;
@@ -243,9 +202,8 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 				if (i === 0) leading = bytes;
 			}
 			if (closed) return;
-			// A rung whose own leading segment will not encode is not a rung --
-			// and advertising anything below it would reopen the very hole this
-			// order exists to close, so the ladder ends at the first failure.
+			// A rung whose leading segment will not encode is not advertised, and
+			// neither is anything below it, which would leave a hole in the window.
 			if (!leading) return;
 			advertise(rungId);
 		}
@@ -300,8 +258,7 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		const demanded = priority === PRIORITY_DEMAND;
 		const existing = pending.get(key);
 		if (existing) {
-			// A segment somebody is now waiting on outranks the same segment queued
-			// as a guess about the future.
+			// A segment somebody is waiting on outranks the same one queued speculatively.
 			existing.priority = Math.min(existing.priority, priority);
 			if (demanded) existing.waiters++;
 			return existing.promise;
@@ -336,7 +293,7 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		while (!closed && queue.length > 0) {
 			const slot = acquire();
 			if (!slot) return;
-			// Soonest-needed first, and demand before speculation. Distance rather
+			// Demand before speculation, then nearest the playhead. Distance rather
 			// than index so a backward seek is served as promptly as a forward one.
 			queue.sort(
 				(a, b) => a.priority - b.priority || Math.abs(a.segIdx - focus) - Math.abs(b.segIdx - focus)
@@ -377,17 +334,15 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		const spec = job.track === 'video' ? videoSpec(job.repId) : audioSpec();
 		const init = await sourceInit(job.track);
 		const seg = await source.getSegment(job.track, job.segIdx);
-		// The last AAC frame of an audio segment straddles rep 0's boundary; see
-		// the grid argument in encode.worker.ts. Absent at EOF, which is fine.
+		// The last AAC frame of an audio segment straddles rep 0's boundary (see
+		// transcodeAudio in encode.worker.ts). Absent at EOF.
 		const next =
 			job.track === 'audio'
 				? await source.getSegment('audio', job.segIdx + 1).catch(() => undefined)
 				: undefined;
 
-		// close() can only settle a job the worker already holds. One still reading
-		// its rep 0 bytes has no reply pending, so close() cannot reach it, and
-		// posting it now would post to a terminated worker: the reply never comes
-		// and whoever awaits this segment waits forever.
+		// close() can only settle a job a worker already holds. This one was still
+		// reading rep 0, and a post to a terminated worker is never answered.
 		if (closed) throw new Error('ladder is closed');
 
 		const req: EncodeRequest = {
@@ -399,8 +354,8 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 			next,
 			spec
 		};
-		// Deliberately no transfer list: these are source.ts's cached rep 0 bytes
-		// and transferring them would detach the copy its own LRU still holds.
+		// No transfer list: these are the source's cached rep 0 bytes, and
+		// transferring them would detach the copy its cache still holds.
 		const res = await post(slot, req);
 		if (res.t === 'err') throw new Error(res.error);
 
@@ -432,16 +387,13 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 	}
 
 	function newWorker(): Worker {
-		// PLAN.md 4.5: on the main thread the encode janks the host's own playback,
-		// which is unacceptable because the host is a participant and not a server.
+		// Off the main thread, where the encode would jank the host's own playback.
 		const worker = new Worker(new URL('./worker/encode.worker.ts', import.meta.url), {
 			type: 'module'
 		});
 		worker.onmessage = (ev: MessageEvent<EncodeResponse>) => {
 			const slot = slots.find((s) => s.worker === worker);
-			// Slots outlive the jobs that run on them, so a reply is only this job's
-			// if it names this job. Settling on an unmatched one would hand the bytes
-			// of a segment nobody is waiting on to whoever is waiting now.
+			// Slots outlive jobs, so a reply is this job's only if it names this job.
 			if (!slot || ev.data?.jobId !== slot.jobId) return;
 			const settle = slot.settle;
 			slot.settle = null;
@@ -449,9 +401,8 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		};
 		worker.onerror = (ev) => {
 			// A worker that has raised an error event is not reusable, and a module
-			// that failed to load never answers at all. Left in the pool it would take
-			// the next job's postMessage into a void and that segment would be awaited
-			// forever rather than failing. Drop it; pump() builds a fresh one.
+			// that failed to load never answers. Drop it and fail its job; pump()
+			// builds a fresh one.
 			const idx = slots.findIndex((s) => s.worker === worker);
 			if (idx < 0) return;
 			const slot = slots[idx];
@@ -550,11 +501,9 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		const repId = repOf(rep, track);
 		if (track === 'video') focus = segIdx;
 		if (!isEncoded(repId, track)) return;
-		// A hint can arrive before the encoder configs are resolved, and a rung that
-		// does not exist on this device must not queue jobs that only fail. A hint is
-		// speculative all the way down, so a probe that could not resolve any config
-		// is not this path's error to raise either -- unhandled, it would be an
-		// uncaught rejection on a host that is otherwise playing fine.
+		// A hint can arrive before the encoder configs are resolved, and must not
+		// queue jobs for a rung this device lacks. Hints are speculative, so a
+		// failed probe is swallowed here rather than left as an unhandled rejection.
 		void readyPromise.then(
 			() => {
 				if (closed) return;
@@ -563,8 +512,7 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 				for (let i = 0; i < LOOKAHEAD_SEGMENTS; i++) {
 					const idx = segIdx + i;
 					if (idx > maxSegIdx) break;
-					// A guess that does not pan out is not an error, so its rejection is
-					// not one either. The demand path reports for real.
+					// A guess that does not pan out is not an error. The demand path reports.
 					void request(repId, track, idx, PRIORITY_AHEAD).catch(() => {});
 				}
 			},
@@ -627,8 +575,7 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		if (closed) return;
 		closed = true;
 		for (const slot of slots) {
-			// Terminating a worker mid-job means its reply never arrives, so settle
-			// the job first: otherwise whoever is awaiting that segment waits forever.
+			// A terminated worker never replies, so settle its job first.
 			const settle = slot.settle;
 			slot.settle = null;
 			settle?.({ t: 'err', jobId: slot.jobId, error: 'ladder is closed' });
@@ -672,15 +619,11 @@ async function resolveVideoConfig(
 	const bitrate = rung.id === NATIVE_REP ? nativeBitrate(video) : rung.videoBitrate;
 	const level = avcLevel(size.width, size.height, fps);
 
-	// Software H.264 fallback (OpenH264) is Baseline only, so a High-profile
-	// config would simply be unsupported on a machine without a hardware encoder
-	// rather than quietly slower. Ask for the best each machine will actually take.
+	// The software H.264 fallback (OpenH264) is Baseline only, so a High-profile
+	// config is simply unsupported without a hardware encoder. Try from High down.
 	for (const profile of ['64', '4d', '42']) {
 		for (const hardwareAcceleration of ['prefer-hardware', undefined] as const) {
 			const cfg: VideoEncoderConfig = {
-				// PLAN.md 4.5: H.264 for every encoded rung. It is the only codec with
-				// universally available hardware encode, and we are encoding in
-				// realtime on a machine that is simultaneously a participant.
 				codec: `avc1.${profile}00${level}`,
 				width: size.width,
 				height: size.height,
@@ -689,8 +632,8 @@ async function resolveVideoConfig(
 				// avcC, not annexb: MSE wants length-prefixed NALs, and the muxer needs
 				// the decoder config the encoder only emits in this format.
 				avc: { format: 'avc' },
-				// The scaled rungs exist to be produced ahead of a moving playhead. Rep
-				// 0 is what everyone falls back to and is worth the quality mode.
+				// Scaled rungs are produced ahead of a moving playhead. Rep 0 is what
+				// everyone falls back to and gets quality mode.
 				latencyMode: rung.id === NATIVE_REP ? 'quality' : 'realtime',
 				bitrateMode: 'variable',
 				hardwareAcceleration
@@ -703,8 +646,8 @@ async function resolveVideoConfig(
 }
 
 async function resolveAudioConfig(audio: AudioTrackInfo): Promise<AudioEncoderConfig | null> {
-	// Windows' AAC encoder is stereo-only, so a 5.1 source has to fold down rather
-	// than be refused (PLAN.md 4.3). The worker downmixes to whatever wins here.
+	// Windows' AAC encoder is stereo-only, so a 5.1 source has to fold down. The
+	// worker downmixes to whatever wins here.
 	const candidates = [...new Set([audio.channels, 2, 1])].filter((c) => c >= 1);
 	for (const numberOfChannels of candidates) {
 		const cfg: AudioEncoderConfig = {
@@ -719,15 +662,14 @@ async function resolveAudioConfig(audio: AudioTrackInfo): Promise<AudioEncoderCo
 	return null;
 }
 
-/** PLAN.md 4.4: audio is never re-encoded for bitrate, so this is a quality floor. */
+/** Audio is never re-encoded for bitrate, so this is a quality floor. */
 function aacBitrate(channels: number): number {
 	return Math.min(256_000, Math.max(96_000, 64_000 * channels));
 }
 
 /**
- * Fit inside the rung's box, never upscale. A rung at or above the source's own
- * resolution costs CPU to look worse than rep 0, so it is simply not offered;
- * a 480p file has no 720p rung and that is the correct ladder for that file.
+ * Fit inside the rung's box, never upscale. A rung at or above the source's
+ * own resolution is not offered.
  */
 function fitSize(rung: Rung, srcW: number, srcH: number): { width: number; height: number } | null {
 	if (srcW <= 0 || srcH <= 0) return null;
@@ -742,9 +684,9 @@ function even(n: number): number {
 }
 
 /**
- * Rep 0 under tier 2 is a re-encode of the whole picture, so it gets the source's
- * own bitrate or a resolution-derived floor, whichever is larger: a HEVC source
- * at 4 Mbps does not survive being re-encoded to H.264 at 4 Mbps.
+ * A transcoded rep 0 gets the source's own bitrate or a resolution-derived
+ * floor, whichever is larger: HEVC at 4 Mbps does not survive a re-encode to
+ * H.264 at 4 Mbps.
  */
 function nativeBitrate(video: VideoTrackInfo): number {
 	const fps = video.fps > 0 ? video.fps : 30;
@@ -772,10 +714,8 @@ function avcLevel(width: number, height: number, fps: number): string {
 }
 
 /**
- * PLAN.md 4.5 caps concurrent encodes at 1-2 to avoid hardware encoder
- * contention. The host is decoding and rendering the same movie on the same
- * chip; a third encode buys throughput we do not need and costs the host's own
- * playback, which is the one thing this must not do.
+ * One or two concurrent encodes, to avoid hardware encoder contention: the
+ * host is decoding and rendering the same film on the same chip.
  */
 function workerBudget(): number {
 	const cores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency ?? 4) : 4;
@@ -787,10 +727,8 @@ function initKey(repId: number, track: Track): string {
 }
 
 /**
- * PLAN.md 4.4: there is one audio representation and video rung selection never
- * affects it. A caller asking for rep 2's audio gets rep 0's, because that is
- * the only audio there is -- rather than a second encode of identical bytes
- * under a different key.
+ * There is one audio representation and video rung selection never affects
+ * it, so a request for any rep's audio maps to rep 0's.
  */
 function repOf(repId: number, track: Track): number {
 	return track === 'audio' ? NATIVE_REP : repId;

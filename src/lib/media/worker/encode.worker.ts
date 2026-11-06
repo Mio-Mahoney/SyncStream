@@ -1,19 +1,10 @@
 /**
- * WebCodecs transcode worker (PLAN.md 4.4, 4.5, and 4.3 tier 2; Phase 4).
+ * WebCodecs transcode worker. The input is rep 0's own CMAF segment, and every
+ * timing decision is read out of those bytes, so the output shares rep 0's grid.
  *
- * The input is rep 0's own CMAF segment, never the user's file. Feeding rep 0's
- * segment N through decode -> encode -> mux to produce rung R's segment N gives
- * the CMAF contract of PLAN.md 4.1 by construction: identical boundaries,
- * identical timescale, keyframe aligned, because rep 0 already is. Every timing
- * decision below is therefore read out of the input bytes rather than passed in
- * beside them -- an index handed in alongside would be a second source of truth
- * and the two would drift. It also means the user's file is parsed exactly once,
- * by source.ts, and never again here.
- *
- * WebCodecs resource discipline: every VideoFrame and AudioData is closed on
- * every path, including error paths. A leaked frame holds a slot in the GPU
- * decode pool, and an exhausted pool wedges the encoder for the rest of the
- * session -- on a machine that is also playing the movie back.
+ * Every VideoFrame and AudioData is closed on every path, including errors. A
+ * leaked frame holds a slot in the GPU decode pool, and an exhausted pool
+ * wedges the encoder for the rest of the session.
  */
 
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
@@ -25,9 +16,9 @@ export const AAC_FRAME_SAMPLES = 1024;
 
 /**
  * mp4-muxer starts a new fragment at any keyframe once the current one is at
- * least this long. One moof per CMAF segment is what we want, so the threshold
- * is set past any plausible segment duration. It must stay finite: the muxer
- * rejects a non-finite value.
+ * least this long. One moof per CMAF segment is wanted, so this is past any
+ * plausible segment duration. It must stay finite: the muxer rejects a
+ * non-finite value.
  */
 const NO_FRAGMENT_SPLIT_SEC = 1e9;
 
@@ -58,9 +49,8 @@ export type EncodeRequest = {
 	/** Rep 0's media segment (moof + mdat) for the segment being produced. */
 	seg: Uint8Array;
 	/**
-	 * Audio only, and optional at EOF: rep 0's *next* segment. The AAC frame grid
-	 * does not divide the source segment boundary evenly, so the last frame of
-	 * this segment straddles it and needs the first few samples of the next one.
+	 * Audio only, and absent at EOF: rep 0's next segment. The last AAC frame of
+	 * this segment straddles the boundary and needs its first few samples.
 	 */
 	next?: Uint8Array;
 	spec: JobSpec;
@@ -100,9 +90,7 @@ async function run(req: EncodeRequest): Promise<void> {
 				? await transcodeVideo(req, req.spec)
 				: await transcodeAudio(req, req.spec);
 		const res: EncodeOk = { t: 'ok', jobId: req.jobId, init: out.init, seg: out.seg };
-		// The worker owns these buffers, so handing them over rather than copying
-		// them is safe. The request's buffers are never transferred: they are
-		// source.ts's cached rep 0 bytes and detaching them would gut its LRU.
+		// The worker owns these buffers, so they are transferred rather than copied.
 		ctx.postMessage(res, [out.init.buffer as ArrayBuffer, out.seg.buffer as ArrayBuffer]);
 	} catch (err) {
 		const res: EncodeErr = { t: 'err', jobId: req.jobId, error: messageOf(err) };
@@ -119,13 +107,12 @@ async function transcodeVideo(
 	const { samples, timescale } = demux(req.init, [req.seg], 'video');
 	if (samples.length === 0) throw new Error('rep 0 video segment contains no samples');
 
-	// The re-encode carries no B-frames, so its decode order is its presentation
-	// order and the segment starts at the first frame the decoder actually
-	// presents. Rep 0's own tfdt is its first *decode* time, which sits earlier by
-	// the composition offset when the source has B-frames; presentation time is
-	// what MSE splices on, so presentation start is what has to match. Keeping the
-	// exact source unit for each microsecond timestamp avoids reintroducing a
-	// rounding error on the way back out.
+	// The re-encode has no B-frames, so the segment starts at the first frame the
+	// decoder presents. Rep 0's tfdt is its first decode time, which is earlier
+	// by the composition offset when the source has B-frames; MSE splices on
+	// presentation time, so presentation start is what has to match. The map
+	// keeps each microsecond timestamp's exact source value, so converting back
+	// adds no rounding error.
 	const ctsByUs = new Map<number, number>();
 	let defaultDurUs = 0;
 	for (const s of samples) {
@@ -138,14 +125,12 @@ async function transcodeVideo(
 
 	const muxer = new Muxer({
 		target: new ArrayBufferTarget(),
-		// mp4-muxer derives the track's timescale from `frameRate`, and rep 0's own
-		// timescale is the only legal value here (PLAN.md 4.1). It is not a frame
-		// rate claim; it is the only lever the library exposes over the timescale.
+		// mp4-muxer derives the track's timescale from `frameRate`, and it must be
+		// rep 0's timescale. This is not a frame rate claim.
 		video: { codec: 'avc', width, height, frameRate: timescale },
 		fastStart: 'fragmented',
 		// Rebase to zero here and patch tfdt to rep 0's presentation start below.
-		// That is exact whatever absolute timestamps the encoder chooses to emit,
-		// where 'strict' would simply reject every segment after the first.
+		// 'strict' would reject every segment after the first.
 		firstTimestampBehavior: 'offset',
 		minFragmentDuration: NO_FRAGMENT_SPLIT_SEC
 	});
@@ -195,8 +180,8 @@ async function transcodeVideo(
 						alpha: 'discard'
 					});
 				}
-				// The first frame of a segment must be an IDR or the segment is not
-				// independently decodable and rung switching breaks.
+				// A segment must open on an IDR or it is not independently decodable and
+				// rung switching breaks.
 				encoder.encode(scaled ?? frame, { keyFrame: framesIn === 0 });
 				framesIn++;
 			} catch (err) {
@@ -213,14 +198,10 @@ async function transcodeVideo(
 	try {
 		for (const s of samples) {
 			if (!s.data) throw new Error('mp4box returned a video sample with no data');
-			// Backpressure, which this loop used to have none of. The decoder
-			// (hardware, usually) runs far ahead of the encoder, and every decoded
-			// frame it hands over is ~3MB of raw 1080p that the encoder's queue
-			// holds until it gets to it: a 4s GOP pushed in one go is 120 frames,
-			// ~360MB, per worker, and the host's process peaked well over the
-			// Phase 2 memory budget while its heap sat at 150MB. Keeping a few
-			// frames in each queue costs nothing in throughput - the encoder is
-			// the bottleneck either way - and bounds the raw frames in flight.
+			// Backpressure. The decoder runs far ahead of the encoder, and every
+			// decoded frame is megabytes of raw video the encoder's queue holds until
+			// it gets to it. Capping both queues bounds the raw frames in flight and
+			// costs no throughput: the encoder is the bottleneck either way.
 			while (
 				decoder.decodeQueueSize > MAX_QUEUED_CHUNKS ||
 				encoder.encodeQueueSize > MAX_QUEUED_FRAMES
@@ -247,10 +228,9 @@ async function transcodeVideo(
 	if (errors.length > 0) throw errors[0];
 	if (framesIn === 0) throw new Error('decoder produced no frames');
 	// A segment that opens on a CRA rather than an IDR has leading pictures that
-	// reference the previous GOP, and the decoder correctly drops them. That costs
-	// a few frames off the front, which the tfdt below accounts for exactly.
-	// Losing more than the codec's own reorder bound is not that: it is a broken
-	// decode, and a rung with holes in it is worse than no rung at all.
+	// reference the previous GOP, and the decoder correctly drops them; the tfdt
+	// below accounts for that. Losing more than the codec's reorder bound is a
+	// broken decode.
 	if (samples.length - framesIn > MAX_REORDER_DEPTH) {
 		throw new Error(`decoded only ${framesIn} of ${samples.length} frames`);
 	}
@@ -295,18 +275,12 @@ function needsScale(frame: VideoFrame, width: number, height: number): boolean {
 /* ---------------------------------------------------------------- audio --- */
 
 /**
- * PLAN.md 4.4: audio is transcoded for codec reasons only. There is one audio
- * representation and video rung selection never touches it.
- *
- * The hard part is that AAC codes on a fixed 1024-sample grid that does not
- * divide rep 0's segment boundaries. Encoding each segment from its own first
- * sample would restart that grid, and re-prime the encoder, at every boundary:
- * an audible tick every four seconds forever. So the grid is defined globally
- * from sample zero, and segment N owns frames [ceil(start/1024), ceil(end/1024)).
- * Consecutive segments then tile the timeline exactly -- segment N+1's first
- * frame is segment N's last frame plus one -- with no gap, no overlap and no
- * partial frame, while each segment is still encodable on its own from rep 0's
- * segment N plus the first frame or so of segment N+1.
+ * AAC codes on a fixed 1024-sample grid that does not divide rep 0's segment
+ * boundaries. Restarting the grid at each segment would re-prime the encoder
+ * and tick at every boundary, so the grid is global from sample zero and
+ * segment N owns frames [ceil(start/1024), ceil(end/1024)). Consecutive
+ * segments tile the timeline exactly, and each is still encodable on its own
+ * from rep 0's segment N plus the first frame or so of segment N+1.
  */
 async function transcodeAudio(
 	req: EncodeRequest,
@@ -361,8 +335,8 @@ async function transcodeAudio(
 	try {
 		for (const s of samples) {
 			if (!s.data) throw new Error('mp4box returned an audio sample with no data');
-			// Everything from rep 0's own segment, plus only as much of the next
-			// segment as the straddling frame needs.
+			// All of rep 0's own segment, plus only as much of the next as the
+			// straddling frame needs.
 			if (Math.round((s.dts * rate) / timescale) >= gridEnd) break;
 			decoder.decode(
 				new EncodedAudioChunk({
@@ -465,10 +439,9 @@ function collect(
 }
 
 /**
- * Windows' AAC encoder is stereo-only, so a 5.1 source has to be folded down or
- * the file is rejected on that machine for no reason the viewer can act on
- * (PLAN.md 4.3). Coefficients are ITU-R BS.775, normalised rather than clipped:
- * a little quiet beats intermodulation on every loud scene.
+ * Folds the decoded channels down to what the encoder takes (see
+ * resolveAudioConfig in ladder.ts). Coefficients are ITU-R BS.775, normalised
+ * rather than clipped.
  */
 function downmix(
 	planes: Float32Array<ArrayBuffer>,
@@ -508,14 +481,12 @@ function downmix(
 	}
 
 	// Unknown layout: fold every source channel into every output channel evenly.
-	// Never correct for a specific layout, never wrong enough to be silent.
 	for (let ch = 0; ch < outChannels; ch++) {
 		const dst = out.subarray(ch * frames, ch * frames + frames);
 		if (srcChannels < outChannels) {
-			// Fewer sources than sinks -- a mono source on a machine whose AAC encoder
-			// would only take stereo. Striding by outChannels from `ch` finds no source
-			// at all for ch >= srcChannels, which is a silent channel and not a
-			// downmix. Wrap instead: duplicated beats absent.
+			// Fewer sources than outputs, e.g. mono into an encoder that only takes
+			// stereo. Striding from `ch` finds no source for ch >= srcChannels, which
+			// would be a silent channel, so wrap and duplicate.
 			const from = plane(ch % srcChannels);
 			for (let i = 0; i < frames; i++) dst[i] = from[i];
 			continue;
@@ -534,9 +505,9 @@ function downmix(
 type Demuxed = { samples: Sample[]; timescale: number };
 
 /**
- * Parses rep 0's init plus one or more of its media segments back into samples.
- * The segments are appended at their real file offsets so mp4box sees one
- * contiguous stream, which is exactly what they are.
+ * Parses rep 0's init plus one or more of its media segments back into
+ * samples. The segments are appended at consecutive offsets so mp4box sees
+ * one contiguous stream.
  */
 function demux(init: Uint8Array, segs: Uint8Array[], kind: Track): Demuxed {
 	const file = createFile(true);
@@ -606,10 +577,9 @@ function boxesIn(bytes: Uint8Array, from: number, to: number): BoxRef[] {
 }
 
 /**
- * mp4-muxer's fragmented output is ftyp | moov | moof | mdat | mfra. CMAF wants
- * the first two as the representation's init segment and the middle pair as the
- * media segment; mfra is a whole-file random access index and has no place in
- * either.
+ * mp4-muxer's fragmented output is ftyp | moov | moof | mdat | mfra. The first
+ * two are the rung's init segment and the moof/mdat run is the media segment.
+ * mfra, a whole-file random access index, is dropped.
  */
 function splitInitAndMedia(out: Uint8Array): { init: Uint8Array; seg: Uint8Array } {
 	const boxes = boxesIn(out, 0, out.byteLength);
@@ -644,9 +614,8 @@ function readBaseMediaDecodeTime(seg: Uint8Array): number {
 }
 
 /**
- * The one number that decides whether a rung switch is seamless. It has to be
- * rep 0's own, in rep 0's timescale, or MSE splices the rung in at the wrong
- * place and glitches on every switch (PLAN.md 4.1).
+ * Has to be rep 0's own value, in rep 0's timescale, or MSE splices the rung
+ * in at the wrong place on every switch.
  */
 function patchBaseMediaDecodeTime(seg: Uint8Array, value: number): void {
 	const tfdt = findTfdt(seg);

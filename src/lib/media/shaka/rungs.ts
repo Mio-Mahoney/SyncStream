@@ -1,12 +1,6 @@
 /**
- * Which rungs a guest may select, as a numeric window Shaka can be told
- * (PLAN.md 4.5), decided from what the manifest offers, what this browser can
- * decode, and what the host has warm.
- *
- * Pure, so it can be exercised without a player: the same policy runs before
- * `load()` against the manifest's own representation list, and after it
- * against the variants Shaka kept. It lives apart from config.ts because
- * config.ts imports Shaka, which cannot be loaded outside a browser.
+ * Which rungs a guest may select, as a height window for Shaka. Kept free of
+ * Shaka imports, since Shaka cannot be loaded outside a browser.
  */
 
 import { LADDER, NATIVE_REP } from '$lib/media/types';
@@ -21,27 +15,14 @@ export type RungCandidate = {
 export type RungWindow = { minHeight: number; maxHeight: number };
 
 /**
- * The policy.
+ * Shaka restrictions are a height window and cannot express a gap; the ladder
+ * warms top-down so the warm set is always contiguous.
  *
- * Shaka's restrictions are a window, so they cannot express a gap; the ladder
- * warms top-down so the warm set is always a contiguous prefix and the window
- * states it exactly (see ladder.ts warmUp). What the window could not say until
- * now is the codec-asymmetric case: a host whose native rung is HEVC and a
- * guest without an HEVC decoder. The guest's playable set is then the encoded
- * H.264 rungs alone, and while the host has only `[0]` warm, none of them is.
- * The old code cleared every restriction at that point and the guest's first
- * pick was whichever cold rung its bandwidth guess liked - 720p, usually - so
- * the first segments it ever fetched were the ones the host had not encoded,
- * and the estimator read the encoder's latency as a collapsed link.
- *
- * - Nothing known about warmth (`available` empty): no window. Restricting on
- *   no information would be a guess dressed as a rule.
- * - Some playable rung is warm: the window spans the warm, playable heights.
- * - No playable rung is warm: the smallest playable rung, alone. One cold rung
- *   has to be paid for by somebody, and the cheapest encode is the one the
- *   host finishes soonest; the restriction widens as the host warms up.
- * - Nothing playable at all: null. The load will fail on its own, with a
- *   message, and a window cannot help it.
+ * - `available` empty (warmth unknown): no window.
+ * - Some playable rung is warm: span the warm, playable heights.
+ * - No playable rung is warm (HEVC source, guest without HEVC): the smallest
+ *   playable rung alone, since it is the cheapest for the host to encode.
+ * - Nothing playable: null. The load fails on its own.
  */
 export function rungWindow(candidates: RungCandidate[], available: number[]): RungWindow | null {
 	const playable = candidates.filter((c) => c.playable && c.height > 0);
@@ -59,9 +40,8 @@ export function rungWindow(candidates: RungCandidate[], available: number[]): Ru
 }
 
 /**
- * Reads our own MPD's video representations. The manifest is ours (manifest.ts
- * writes exactly this shape), so a regex over it is reading a known format,
- * not parsing XML in general. `isTypeSupported` is the same question Shaka
+ * Reads the video representations out of the MPD manifest.ts writes (a regex
+ * is enough for that known shape). `isTypeSupported` is the question Shaka
  * asks when it drops a variant, so this predicts its post-load list.
  */
 export function manifestRungs(

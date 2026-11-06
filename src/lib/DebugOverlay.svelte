@@ -4,11 +4,7 @@
 	const mbps = (bytesPerSec: number) => ((bytesPerSec * 8) / 1_000_000).toFixed(2);
 	const secs = (n: number) => n.toFixed(2);
 
-	/**
-	 * PLAN.md 9: this is the only field here that is not decoration. Every
-	 * `relay` is a connection that would have needed TURN; every host/srflx is
-	 * one that did not.
-	 */
+	/** A `relay` candidate is a connection that needed TURN; host and srflx ones did not. */
 	const candidateColor = $derived(
 		stats.candidateType === 'relay'
 			? 'text-tangerine-300'

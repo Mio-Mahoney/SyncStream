@@ -1,14 +1,7 @@
 /**
- * The peer set (PLAN.md 7, Phase 1).
- *
- * The host announces on every strategy at once (PLAN.md 4.6), so a guest can
- * arrive on any session. This module flattens those sessions into one set of
- * links, takes the raw RTCPeerConnection each session exposes, and puts our own
- * channels on it. trystero is rendezvous; the media path is ours.
- *
- * Lifetime note: the RTCPeerConnection belongs to the session that created it.
- * We attach channels and listeners to it and remove them again, but we never
- * call pc.close() -- that is the session's to do on leave.
+ * Flattens the rendezvous sessions into one set of peer links and puts our own
+ * channels on each peer's RTCPeerConnection. The connection belongs to the
+ * session that created it: we never call pc.close().
  */
 
 import type { ControlMessage } from '$lib/protocol/control';
@@ -25,23 +18,14 @@ export type PeerLink = {
 };
 
 export type PeerNetwork = {
-	/**
-	 * Fires once the link's channels are ready. Links already up when you
-	 * subscribe are replayed synchronously, so a late subscriber cannot silently
-	 * miss a peer that connected while it was setting up.
-	 */
+	/** Fires once a link's channels are ready. Links already up are replayed synchronously. */
 	onPeer(cb: (link: PeerLink) => void): () => void;
 	onPeerGone(cb: (peerId: string) => void): () => void;
 	/** Announced links only; a peer still negotiating is not one yet. */
 	links(): PeerLink[];
 	get(peerId: string): PeerLink | undefined;
 	broadcastControl(msg: ControlMessage): void;
-	/**
-	 * Surfaces failures that have no other route out, chiefly a session that
-	 * hands back no RTCPeerConnection (PLAN.md 10: the whole approach rests on
-	 * that connection existing). Unsubscribed errors go to the console rather
-	 * than vanishing.
-	 */
+	/** Failures with no other route out. With no subscriber they go to the console. */
 	onError(cb: (err: Error) => void): () => void;
 	close(): void;
 };
@@ -74,7 +58,7 @@ export function createPeerNetwork(sessions: RendezvousSession[]): PeerNetwork {
 		const entry = peers.get(peerId);
 		if (!entry) return;
 		// Deleted before teardown, so the close events teardown provokes re-enter
-		// this function as a no-op instead of firing onPeerGone twice.
+		// as a no-op instead of firing onPeerGone twice.
 		peers.delete(peerId);
 		entry.teardown();
 		if (entry.announced) for (const cb of [...goneCbs]) cb(peerId);
@@ -82,19 +66,11 @@ export function createPeerNetwork(sessions: RendezvousSession[]): PeerNetwork {
 	}
 
 	/**
-	 * A dropped peer may still be live on another session.
-	 *
-	 * The host announces on every strategy at once (PLAN.md 4.6) while a guest
-	 * walks the ladder, leaving one relay before joining the next. Those two
-	 * events reach us over *different relays* and are therefore unordered: the
-	 * arrival on nostr can land before the departure from mqtt is noticed, in
-	 * which case DEDUPE below skipped the nostr join as a duplicate. Dropping the
-	 * mqtt link would then lose the peer for good -- onPeerJoin has already fired
-	 * for the session that still holds it and will not fire again.
-	 *
-	 * So on every drop, re-scan the other sessions for the peer. This is what
-	 * makes the fall-through in PLAN.md 4.6 actually survive a strategy dying
-	 * under a connected guest.
+	 * A dropped peer may still be live on another session. A guest walking the
+	 * ladder leaves one relay and joins the next, and those two events reach us
+	 * over different relays, unordered. If the join lands first, DEDUPE below
+	 * skips it, and onPeerJoin will not fire for it again once the old link
+	 * drops. So every drop re-scans the other sessions.
 	 */
 	function rejoinElsewhere(peerId: string, from: RendezvousSession): void {
 		for (const s of sessions) {
@@ -127,9 +103,7 @@ export function createPeerNetwork(sessions: RendezvousSession[]): PeerNetwork {
 		try {
 			channels = attachChannels(pc, peerId);
 		} catch (err) {
-			// createDataChannel throws if our negotiated ids are already in use on
-			// this connection, which means something else has claimed 100/101.
-			// Nothing above us can recover from that, so say so plainly.
+			// createDataChannel throws if ids 100/101 are already taken on this pc.
 			raise(
 				new Error(
 					`rtc: could not attach channels to peer ${peerId} on ${session.strategy}: ${
@@ -147,9 +121,6 @@ export function createPeerNetwork(sessions: RendezvousSession[]): PeerNetwork {
 			candidateType: 'unknown'
 		};
 
-		// Every relay candidate is a connection that would have needed TURN, and
-		// every host/srflx one is a connection that did not. This measurement is
-		// what decides PLAN.md 9, so it has to actually be collected.
 		const readCandidate = (): void => {
 			const st = pc.iceConnectionState;
 			if (st !== 'connected' && st !== 'completed') return;
@@ -178,16 +149,12 @@ export function createPeerNetwork(sessions: RendezvousSession[]): PeerNetwork {
 		pc.addEventListener('connectionstatechange', onPcState);
 		channels.onClose(() => drop(peerId));
 
-		// This await is the one place a continuation outlives its own entry, so
-		// every path out of it re-checks that the entry is still the current one.
-		// `drop(peerId)` acts on whatever is registered under the id *now*, which
-		// after a strategy migration is a different, healthy link.
+		// The entry can be dropped or replaced during this await. Every path out
+		// re-checks it, because `drop(peerId)` acts on whatever holds the id now.
 		try {
 			await channels.ready();
 		} catch (err) {
-			// An entry that is no longer current was already torn down by
-			// whoever removed it (drop and close both call teardown), and that
-			// teardown is itself why ready() rejected. Expected, not a fault.
+			// A stale entry was already torn down, which is why ready() rejected.
 			if (peers.get(peerId) !== entry) return;
 			drop(peerId);
 			raise(err instanceof Error ? err : new Error(String(err)));
@@ -207,15 +174,12 @@ export function createPeerNetwork(sessions: RendezvousSession[]): PeerNetwork {
 
 	for (const session of sessions) {
 		session.onPeerJoin((peerId) => void join(session, peerId));
-		// Only the session the link was built on may end it. A peer can be
-		// present on several sessions (see DEDUPE), so a leave from any other
-		// session is about a connection we never built anything on, and acting
-		// on it would tear down a healthy link over an unrelated relay's news.
+		// Only the session the link was built on may end it; the peer can be on
+		// others too (see DEDUPE).
 		session.onPeerLeave((peerId) => {
 			if (peers.get(peerId)?.session === session) drop(peerId);
 		});
-		// A session handed to us with peers already on it would otherwise never
-		// announce them: onPeerJoin only reports arrivals after registration.
+		// Peers already on the session, in case its onPeerJoin did not replay them.
 		for (const peerId of session.peers()) void join(session, peerId);
 	}
 
@@ -250,8 +214,7 @@ export function createPeerNetwork(sessions: RendezvousSession[]): PeerNetwork {
 		close(): void {
 			if (closed) return;
 			closed = true;
-			// Silent: the consumer is the one closing, so it does not need a gone
-			// event per peer to know they went.
+			// No onPeerGone per peer: the consumer is the one closing.
 			for (const entry of [...peers.values()]) {
 				peers.delete(entry.link.peerId);
 				entry.teardown();
@@ -259,7 +222,7 @@ export function createPeerNetwork(sessions: RendezvousSession[]): PeerNetwork {
 			peerCbs.clear();
 			goneCbs.clear();
 			errCbs.clear();
-			// The sessions are not ours to leave: we were handed them.
+			// The sessions were handed to us and are not ours to leave.
 		}
 	};
 }
