@@ -31,6 +31,7 @@ import {
 	FaultError,
 	INIT_SEGMENT,
 	faultOf,
+	guestMayAsk,
 	isFault,
 	packMpd,
 	type ControlMessage,
@@ -454,7 +455,9 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 				break;
 
 			case 'intent':
-				// Guests send intent; the host decides and broadcasts.
+				// Guests send intent; the host decides and broadcasts. Only the host
+				// scrubs, and the refusal lives here, not in the guest's page.
+				if (!guestMayAsk(msg)) break;
 				applyIntentFrom(link.peerId, msg);
 				break;
 

@@ -143,14 +143,21 @@ export const videoTime = (page: Page) =>
  * Seeks through the room's own control and returns the milliseconds until the
  * seek has landed: the element no longer seeking, with a decodable frame at the
  * target. `currentTime` reaching the target only measures the assignment.
+ *
+ * `seeker` works the control and `on` is where the landing is measured
+ * (default: the seeker). Only the host may scrub.
  */
-export async function landedSeek(page: Page, target: number, timeout = 30_000): Promise<number> {
+export async function landedSeek(
+	seeker: Page,
+	target: number,
+	{ on = seeker, timeout = 30_000 }: { on?: Page; timeout?: number } = {}
+): Promise<number> {
 	const started = Date.now();
-	await page.getByTestId('seek').fill(String(target));
-	await page.getByTestId('seek').dispatchEvent('change');
+	await seeker.getByTestId('seek').fill(String(target));
+	await seeker.getByTestId('seek').dispatchEvent('change');
 	await until(
 		() =>
-			page.evaluate(() => {
+			on.evaluate(() => {
 				const v = document.querySelector('video') as HTMLVideoElement;
 				return { time: v.currentTime, seeking: v.seeking, readyState: v.readyState };
 			}),

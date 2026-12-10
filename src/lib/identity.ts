@@ -1,9 +1,13 @@
 /**
  * The name the room calls you. A room always opens under a fallback name; the
- * name is set from inside the room and remembered in localStorage.
+ * name is set from inside the room and remembered in localStorage. A guest who
+ * has never named themselves is asked once on the way in (NamePrompt), without
+ * holding up the room: the answer arrives as a rename.
  */
 
 const KEY = 'syncstream:name';
+/** Set once a guest has answered the prompt, either way, so it never nags. */
+const ASKED_KEY = 'syncstream:name-asked';
 
 /** Short enough to fit the sentences and roster lines a name is rendered in. */
 export const NAME_MAX = 24;
@@ -39,6 +43,27 @@ export function saveName(name: string): void {
 		else localStorage.removeItem(KEY);
 	} catch {
 		// See readName. The name still applies to this room; it is just not remembered.
+	}
+}
+
+/**
+ * Whether to ask a guest their name: no name, never asked. A storage that
+ * throws reads as asked, or the prompt would return on every visit.
+ */
+export function shouldAskName(): boolean {
+	try {
+		return !readName() && localStorage.getItem(ASKED_KEY) === null;
+	} catch {
+		return false;
+	}
+}
+
+/** Records that the prompt was answered, by a name or by a skip. */
+export function markNameAsked(): void {
+	try {
+		localStorage.setItem(ASKED_KEY, '1');
+	} catch {
+		// See shouldAskName.
 	}
 }
 

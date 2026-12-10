@@ -80,7 +80,7 @@ test.describe(() => {
 
 		// Landed, not assigned: the clock stops when the frame is on screen.
 		const target = 900;
-		const seekMs = await landedSeek(guest, target);
+		const seekMs = await landedSeek(page, target, { on: guest });
 
 		// Play on past the seek so the memory peak includes a working buffer on
 		// both sides, not just the first few segments.

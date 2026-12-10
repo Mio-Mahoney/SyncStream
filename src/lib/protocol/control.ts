@@ -162,12 +162,25 @@ export type State = {
 	seq: number;
 };
 
-/** Guest asks; the host decides and broadcasts. */
+/**
+ * Guest asks; the host decides and broadcasts. A guest may ask for play or
+ * pause only: scrubbing is the host's alone, so a guest's `seek` is dropped on
+ * arrival. `seek` stays in the type because the host's own controls go through
+ * the same funnel.
+ */
 export type Intent = {
 	t: 'intent';
 	action: 'play' | 'pause' | 'seek';
 	mediaTime: number;
 };
+
+/**
+ * Whether the host acts on a guest's intent: play and pause only, since only
+ * the host scrubs. Checked on arrival, because a guest is a peer we do not control.
+ */
+export function guestMayAsk(i: Intent): boolean {
+	return i.action === 'play' || i.action === 'pause';
+}
 
 /**
  * Host to each guest: who paused the film. `by` is null when nobody did (a

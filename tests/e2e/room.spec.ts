@@ -103,7 +103,10 @@ test('the link the host copies is the link a guest can actually open', async ({
 	expect(ready.role).toBe('guest');
 });
 
-test('a guest seek resolves quickly and both sides land together', async ({ page, context }) => {
+test('a host seek resolves quickly on the guest and both sides land together', async ({
+	page,
+	context
+}) => {
 	const { code, secret } = await openHost(page, 'tiny-60s.mp4');
 	const { page: guest } = await openGuest(context, { code, secret });
 	await until(
@@ -122,16 +125,16 @@ test('a guest seek resolves quickly and both sides land together', async ({ page
 		{ what: 'playback to start' }
 	);
 
-	// A guest sends intent; the host decides and broadcasts. The seek is timed to
-	// a landed frame, not to the playhead being assigned.
-	const seekMs = await landedSeek(guest, 40);
+	// Only the host scrubs; the host decides and broadcasts. The seek is timed to
+	// a landed frame on the guest's screen, not to the playhead being assigned.
+	const seekMs = await landedSeek(page, 40, { on: guest });
 	expect(seekMs, 'a landed seek, under 2s').toBeLessThan(2000);
 
 	await until(
 		() => videoTime(page),
 		(t) => t > 38 && t < 50,
 		{
-			what: 'the host to follow the intent'
+			what: 'the host to be where it sent the room'
 		}
 	);
 });

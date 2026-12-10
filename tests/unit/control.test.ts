@@ -4,6 +4,7 @@ import {
 	decodeControl,
 	encodeControl,
 	faultOf,
+	guestMayAsk,
 	isFault,
 	parseSegKey,
 	segKey,
@@ -66,5 +67,20 @@ describe('the manifest on the wire', () => {
 	test('refuses to inflate past any real manifest', async () => {
 		const bomb = await packMpd('A'.repeat(17 * 1024 * 1024));
 		await expect(unpackMpd(bomb)).rejects.toThrow('too large');
+	});
+});
+
+describe('guest intents', () => {
+	const intent = (action: string) =>
+		({ t: 'intent', action, mediaTime: 10 }) as Parameters<typeof guestMayAsk>[0];
+	test('a guest may play or pause the film', () => {
+		expect(guestMayAsk(intent('play'))).toBe(true);
+		expect(guestMayAsk(intent('pause'))).toBe(true);
+	});
+	test('only the host scrubs, so a guest seek is refused', () => {
+		expect(guestMayAsk(intent('seek'))).toBe(false);
+	});
+	test('an action this app never sends is refused', () => {
+		expect(guestMayAsk(intent('rewind'))).toBe(false);
 	});
 });

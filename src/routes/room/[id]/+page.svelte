@@ -9,6 +9,7 @@
 	import HostBar from '$lib/HostBar.svelte';
 	import InvitePanel from '$lib/InvitePanel.svelte';
 	import PlayerControls from '$lib/PlayerControls.svelte';
+	import NamePrompt from '$lib/NamePrompt.svelte';
 	import NameTag from '$lib/NameTag.svelte';
 	import NowPlaying from '$lib/NowPlaying.svelte';
 	import PausedNotice from '$lib/PausedNotice.svelte';
@@ -17,7 +18,7 @@
 	import WaitingRoom from '$lib/WaitingRoom.svelte';
 	import { roomPhase } from '$lib/room/phase';
 	import FaultNotice from '$lib/FaultNotice.svelte';
-	import { fallbackName, readName, saveName } from '$lib/identity';
+	import { fallbackName, markNameAsked, readName, saveName, shouldAskName } from '$lib/identity';
 	import { soundtrackNote, tierMessage } from '$lib/media/probe';
 	import type { SoundtrackChoice } from '$lib/media/shaka/config';
 	import type { Link } from '$lib/media/remote';
@@ -160,6 +161,19 @@
 
 	/** What the room calls us: the remembered name, else a fallback. Set in onMount. */
 	let name = $state('');
+	/**
+	 * A guest who has never named themselves is asked on arrival. Only once the
+	 * link has proved it can open a room: a broken link's dead end is the one
+	 * thing on screen worth reading, and a prompt over it would be a question
+	 * about a room that will never exist.
+	 */
+	let askName = $state(false);
+
+	function answerNamePrompt(next: string | null) {
+		askName = false;
+		markNameAsked();
+		if (next) rename(next);
+	}
 
 	function rename(next: string) {
 		name = next;
@@ -233,6 +247,8 @@
 			// Written into the address bar once the room is open (see asHost).
 			secret = generateRoomSecret();
 		}
+
+		if (!isHost) askName = shouldAskName();
 
 		const ac = new AbortController();
 		(isHost ? asHost(ac.signal, secret) : asGuest(ac.signal, secret)).catch((e: Error) => {
@@ -391,9 +407,9 @@
 		else guest?.sendIntent(action, video.currentTime);
 	}
 
+	/** Host only: a guest's bar is read-only and the host drops a guest's seek. */
 	function seek(t: number) {
-		if (host) host.intent('seek', t);
-		else guest?.sendIntent('seek', t);
+		host?.intent('seek', t);
 	}
 
 	function onTimeUpdate() {
@@ -574,6 +590,7 @@
 						{playing}
 						{currentTime}
 						{duration}
+						canSeek={isHost}
 						onToggle={togglePlay}
 						onSeek={seek}
 						{soundtracks}
@@ -678,6 +695,10 @@
 			</aside>
 		{/if}
 	</div>
+	<!-- A new guest's name, asked over the room without holding it up. -->
+	{#if askName}
+		<NamePrompt onName={answerNamePrompt} onSkip={() => answerNamePrompt(null)} />
+	{/if}
 </div>
 
 <style>

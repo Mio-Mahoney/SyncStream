@@ -47,7 +47,8 @@ import type shaka from 'shaka-player/dist/shaka-player.compiled.js';
 
 export type GuestRoom = {
 	close(): void;
-	sendIntent(action: 'play' | 'pause' | 'seek', mediaTime: number): void;
+	/** Ask the host to play or pause. Only the host seeks. */
+	sendIntent(action: 'play' | 'pause', mediaTime: number): void;
 	setName(name: string): void;
 	/** Switch our own soundtrack, by the label `onSoundtracks` gave it. */
 	selectSoundtrack(label: string): void;

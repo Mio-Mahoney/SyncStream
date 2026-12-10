@@ -31,7 +31,18 @@ export default defineConfig({
 		video: 'off',
 		// Locator calls have no timeout by default; bound them so a missing element
 		// fails its own test.
-		actionTimeout: 15_000
+		actionTimeout: 15_000,
+		// Every guest has already answered the name prompt, so it does not cover
+		// the room in other tests. naming.spec.ts clears this.
+		storageState: {
+			cookies: [],
+			origins: [
+				{
+					origin: `http://localhost:${PORT}`,
+					localStorage: [{ name: 'syncstream:name-asked', value: '1' }]
+				}
+			]
+		}
 	},
 
 	projects: [
