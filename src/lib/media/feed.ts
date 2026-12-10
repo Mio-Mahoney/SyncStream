@@ -1,11 +1,12 @@
 /**
  * A film as offered, before it is judged: `probe()` then `open()` to rep 0's
- * `Source`, the same for a file (source.ts) and a stream (hls-source.ts).
+ * `Source`, the same for a file (source.ts, matroska/) and a stream (hls-source.ts).
  */
 
 import { cacheIndexReads, type ByteSource } from '$lib/media/bytes';
 import { probeFile } from '$lib/media/probe';
 import { createSource, type Source } from '$lib/media/source';
+import { createMatroskaSource } from '$lib/media/matroska/source';
 import type { ProbeResult } from '$lib/media/types';
 
 export type Feed = {
@@ -32,7 +33,9 @@ export function fileFeed(bytes: ByteSource, overLink: boolean): Feed {
 		probe: () => probeFile(src),
 		open: async (probe) => {
 			try {
-				return await createSource(src, probe);
+				return probe.container === 'matroska'
+					? await createMatroskaSource(src, probe)
+					: await createSource(src, probe);
 			} finally {
 				index?.drop();
 			}

@@ -26,6 +26,7 @@ Notes on reading these:
 ## Still open
 
 - **The mesh target** (four guests hold native quality over a 12 Mbps host uplink) is unmet. `mesh.spec.ts` carries a `test.fail()` for it. The host's uplink is not reduced by the mesh today.
+- **Matroska and WebM** open directly (`src/lib/media/matroska/`). Tested in Chromium on generated fixtures only: H.264/AAC MKV with B-frames, VP9/Opus WebM, a cue-less live WebM, and an MKV with several soundtracks. The Vorbis-to-AAC tier 2 path is untested here because open-source Chromium has no AAC encoder. Not yet measured: a real two-hour MKV against the table above, HEVC open-GOP files, and Safari/Firefox. Audio segment times in the manifest are the video cut times, so a segment's first audio frame can start up to one frame (~21 ms) after its timeline entry; Shaka tolerates that.
 - **Drift over 30 minutes on two machines** has never been measured. The suite asserts single samples under 0.5 s on one machine.
 - **Codec asymmetry's first pick** is windowed, but the e2e spec does not assert which rung the first segment came from.
 - **A host that closes mid-film** ends the party for guests within seconds; a prompt before leaving is not possible with the rendezvous library's teardown.

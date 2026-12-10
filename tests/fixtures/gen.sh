@@ -160,6 +160,41 @@ ffmpeg -y -loglevel error -i tiny-60s.mp4 -t 10 -c copy \
 
 hls
 
+echo "==> h264-aac.mkv - Matroska, the container people actually have"
+# H.264 with B-frames and AAC, as ffmpeg and HandBrake write it: Cues at the
+# end, a CodecDelay on the audio (so the first timestamps are negative), and
+# presentation-only timestamps the origin has to turn into CMAF decode times.
+# shellcheck disable=SC2046
+ffmpeg -y -loglevel error $(src_video 20 640x360 24) $(src_audio 20) \
+	-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 48 -keyint_min 48 -sc_threshold 0 -bf 3 -crf 34 \
+	-c:a aac -b:a 96k h264-aac.mkv
+
+echo "==> vp9-opus.webm - WebM, plays natively once repackaged as CMAF"
+# shellcheck disable=SC2046
+ffmpeg -y -loglevel error $(src_video 20 640x360 24) $(src_audio 20) \
+	-c:v libvpx-vp9 -deadline realtime -cpu-used 8 -g 48 -keyint_min 48 -b:v 300k \
+	-c:a libopus -b:a 64k vp9-opus.webm
+
+echo "==> h264-vorbis.mkv - tier 2: Vorbis decodes, but MSE cannot play it in MP4"
+# shellcheck disable=SC2046
+ffmpeg -y -loglevel error $(src_video 20 640x360 24) $(src_audio 20) \
+	$h264_common -c:a libvorbis -q:a 2 h264-vorbis.mkv
+
+echo "==> no-cues.webm - a live recording: no Cues, so the keyframes are found by walking"
+# What MediaRecorder and OBS's live mode write. The cluster walk is bounded to
+# small files; this one is.
+# shellcheck disable=SC2046
+ffmpeg -y -loglevel error $(src_video 12 640x360 24) $(src_audio 12) \
+	-c:v libvpx-vp9 -deadline realtime -cpu-used 8 -g 48 -keyint_min 48 -b:v 300k \
+	-c:a libopus -b:a 64k -live 1 no-cues.webm
+
+echo "==> multi-audio.mkv - the same soundtracks as multi-audio.mp4, in Matroska"
+# Where several audio tracks are most often found. Copied from the MP4; the
+# titles are restated because ffmpeg does not read them back out of an MP4.
+ffmpeg -y -loglevel error -i multi-audio.mp4 -map 0 -c copy \
+	-metadata:s:a:0 title=English -metadata:s:a:2 "title=Director's commentary" \
+	multi-audio.mkv
+
 if [[ "${1:-}" == "--large" ]]; then
 	echo "==> large-2gb.mp4 (gitignored, slow) - 30 minutes of 1080p for the scale tests"
 	# shellcheck disable=SC2046
@@ -169,4 +204,4 @@ if [[ "${1:-}" == "--large" ]]; then
 fi
 
 echo
-ls -lh ./*.mp4
+ls -lh ./*.mp4 ./*.mkv ./*.webm

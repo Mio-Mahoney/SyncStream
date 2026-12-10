@@ -92,6 +92,8 @@ export type ProbeResult = {
 	/** The film's other audio tracks, left out and said why. */
 	refusedSoundtracks: RefusedSoundtrack[];
 	durationSec: number;
+	/** What cuts rep 0: MP4 and fMP4 (source.ts, hls-source.ts) or Matroska (matroska/). Same CMAF out. */
+	container: 'mp4' | 'matroska';
 	brands: string[];
 	capabilities: Capabilities;
 };

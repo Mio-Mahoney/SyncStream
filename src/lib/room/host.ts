@@ -712,12 +712,15 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 			if (!fault) player?.retryStreaming();
 		});
 
-		// A direct-tier local file plays straight off disk. A link goes through
+		// A direct-tier local MP4 plays straight off disk. A link goes through
 		// our own origin: pointing the element at it would download the film twice.
 		// So does a file with several audio tracks: an element plays the first
-		// enabled one, decodable or not, and most browsers can't switch it.
+		// enabled one, decodable or not, and most browsers can't switch it. And
+		// so does Matroska: Firefox and Safari play none, and Chromium applies
+		// its CodecDelay its own way, off the guests' timeline.
 		const audioTracks = probe.soundtracks.length + probe.refusedSoundtracks.length;
-		const offDisk = probe.tier === 'direct' && local !== null && audioTracks <= 1;
+		const offDisk =
+			probe.tier === 'direct' && probe.container === 'mp4' && local !== null && audioTracks <= 1;
 		if (offDisk) {
 			objectUrl = URL.createObjectURL(local);
 			opts.video.src = objectUrl;

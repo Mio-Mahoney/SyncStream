@@ -145,7 +145,7 @@ type TrackState = {
 };
 
 /** Serializes extraction: the parser holds mutable per-track cursors and a shared buffer list. */
-class Mutex {
+export class Mutex {
 	#tail: Promise<unknown> = Promise.resolve();
 
 	run<T>(fn: () => Promise<T>): Promise<T> {

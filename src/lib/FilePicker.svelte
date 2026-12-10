@@ -5,6 +5,13 @@
 	import { parseLink, type Link } from '$lib/media/remote';
 	import { faultOf, type Fault } from '$lib/protocol/control';
 
+	/**
+	 * `video/*` alone greys out .mkv on systems that have no MIME type for it
+	 * (macOS without a Matroska player installed), so the extensions the
+	 * origin reads are listed too.
+	 */
+	const ACCEPT = 'video/*,.mkv,.mk3d,.webm,.mov,.m4v';
+
 	type Props = {
 		onFile: (file: File) => void;
 		/** A link that parsed. Nothing has been fetched yet. */
@@ -150,7 +157,7 @@
 	>
 		<input
 			type="file"
-			accept="video/*"
+			accept={ACCEPT}
 			class="sr-only"
 			onchange={onChange}
 			disabled={busy}

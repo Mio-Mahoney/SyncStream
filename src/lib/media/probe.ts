@@ -13,6 +13,7 @@ import {
 	soundtrackLabels,
 	trackTitle
 } from '$lib/media/soundtracks';
+import { probeMatroska } from '$lib/media/matroska/source';
 import type {
 	AudioTrackInfo,
 	Capabilities,
@@ -491,6 +492,7 @@ function codecLabel(codec: string): string {
 		case 'vp09':
 			return 'VP9';
 		case 'vp08':
+		case 'vp8':
 			return 'VP8';
 		case 'mp4v':
 			return 'MPEG-4 Part 2';
@@ -504,6 +506,13 @@ function codecLabel(codec: string): string {
 			return 'AC-4';
 		case 'opus':
 			return 'Opus';
+		case 'vorbis':
+			return 'Vorbis';
+		case 'mp3':
+			return 'MP3';
+		case 'truehd':
+		case 'mlpa':
+			return 'Dolby TrueHD';
 		case 'flac':
 			return 'FLAC';
 		case 'alac':
@@ -614,7 +623,17 @@ function fourcc(bytes: Uint8Array, offset: number): string {
 	);
 }
 
-type Container = 'mp4' | 'matroska' | 'avi' | 'ogg' | 'flv' | 'playlist' | 'unknown';
+type Container = 'mp4' | 'matroska' | 'avi' | 'ogg' | 'flv' | 'mpegts' | 'playlist' | 'unknown';
+
+/** MPEG-TS: a sync byte every 188 bytes. One 0x47 at offset 0 is not evidence; three are. */
+async function isTransportStream(file: ByteSource): Promise<boolean> {
+	try {
+		const b = new Uint8Array(await file.read(0, 188 * 3 + 1));
+		return b.length > 376 && b[0] === 0x47 && b[188] === 0x47 && b[376] === 0x47;
+	} catch {
+		return false;
+	}
+}
 
 async function sniffContainer(file: ByteSource): Promise<Container> {
 	let head: Uint8Array;
@@ -632,10 +651,15 @@ async function sniffContainer(file: ByteSource): Promise<Container> {
 	// An HLS playlist saved and opened as a file. A link to one is read as a
 	// stream instead; remote.ts decides that before the probe is asked.
 	if (new TextDecoder().decode(head.subarray(0, 7)) === '#EXTM3U') return 'playlist';
+	if (head[0] === 0x47 && (await isTransportStream(file))) return 'mpegts';
 	return 'unknown';
 }
 
-const REMUX_HINT = 'Remux it to MP4 first: ffmpeg -i input -c copy output.mp4';
+/** What opens today, so a refusal can say where the line is. */
+const SUPPORTED = 'MP4, MOV, MKV and WebM files open directly';
+
+const REMUX_HINT =
+	'Remux it to MP4 or MKV first (nothing is re-encoded): ffmpeg -i input -c copy output.mkv';
 
 /** A rejection the container alone decides. */
 function unreadable(container: Container): { code: FaultCode; reason: string; remedy?: string } {
@@ -646,21 +670,28 @@ function unreadable(container: Container): { code: FaultCode; reason: string; re
 				reason:
 					'This MP4 has no readable moov box, the index that says where every frame lives, so the file is truncated or damaged.'
 			};
-		case 'matroska':
+		case 'avi':
 			return {
 				code: 'container',
-				reason:
-					'This is a Matroska file (.mkv or .webm), not an MP4, and its layout is not one this app can read.',
+				reason: `This is an AVI file, which this app cannot read. ${SUPPORTED}.`,
 				remedy: REMUX_HINT
 			};
-		case 'avi':
-			return { code: 'container', reason: 'This is an AVI file, not an MP4.', remedy: REMUX_HINT };
 		case 'ogg':
-			return { code: 'container', reason: 'This is an Ogg file, not an MP4.', remedy: REMUX_HINT };
+			return {
+				code: 'container',
+				reason: `This is an Ogg file, which this app cannot read. ${SUPPORTED}.`,
+				remedy: REMUX_HINT
+			};
+		case 'mpegts':
+			return {
+				code: 'container',
+				reason: `This is an MPEG transport stream (.ts, .m2ts), which has no index to cut segments from. ${SUPPORTED}.`,
+				remedy: REMUX_HINT
+			};
 		case 'flv':
 			return {
 				code: 'container',
-				reason: 'This is a Flash Video file (.flv), not an MP4.',
+				reason: `This is a Flash Video file (.flv), which this app cannot read. ${SUPPORTED}.`,
 				remedy: REMUX_HINT
 			};
 		case 'playlist':
@@ -673,8 +704,7 @@ function unreadable(container: Container): { code: FaultCode; reason: string; re
 		default:
 			return {
 				code: 'container',
-				reason:
-					'This file is not an MP4 or MOV container, so there is no moov box to read tracks from.',
+				reason: `This file has neither an MP4 moov box nor a Matroska header, so there are no tracks to read. ${SUPPORTED}.`,
 				remedy: REMUX_HINT
 			};
 	}
@@ -712,6 +742,7 @@ function rejected(
 		soundtracks: [],
 		refusedSoundtracks: [],
 		durationSec: 0,
+		container: 'mp4',
 		brands: [],
 		capabilities
 	};
@@ -725,6 +756,7 @@ export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 	// out. 'unknown' still gets a parse attempt, e.g. an old QuickTime file with
 	// an unusual first atom.
 	const container = await sniffContainer(file);
+	if (container === 'matroska') return probeMatroskaFile(file, capabilities);
 	if (container !== 'mp4' && container !== 'unknown') {
 		const u = unreadable(container);
 		return rejected(u.code, u.reason, capabilities, u.remedy);
@@ -757,6 +789,38 @@ export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 	);
 
 	return judgeTracks({ video, audio, durationSec, brands }, capabilities);
+}
+
+/**
+ * Matroska and WebM. matroska/source.ts reads the tracks; from there the film
+ * is judged as an MP4 is, because the origin turns it into the same CMAF.
+ */
+async function probeMatroskaFile(
+	file: ByteSource,
+	capabilities: Capabilities
+): Promise<ProbeResult> {
+	const asMatroska = (result: ProbeResult): ProbeResult => ({ ...result, container: 'matroska' });
+	let probed: Awaited<ReturnType<typeof probeMatroska>>;
+	try {
+		probed = await probeMatroska(file);
+	} catch {
+		probed = null;
+	}
+	if (!probed) {
+		return asMatroska(
+			rejected(
+				'damaged',
+				'This Matroska file (.mkv or .webm) has no readable track list, so it is truncated or damaged.',
+				capabilities
+			)
+		);
+	}
+	const { facts, problem } = probed;
+	if (problem) {
+		const result = rejected(problem.code, problem.reason, capabilities, problem.remedy);
+		return asMatroska({ ...result, video: facts.video, durationSec: facts.durationSec });
+	}
+	return asMatroska(await judgeTracks(facts, capabilities));
 }
 
 /** What a film's tracks are, before they are judged. */
@@ -860,6 +924,7 @@ export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Prom
 		soundtracks: tier === 'reject' ? [] : ordered,
 		refusedSoundtracks,
 		durationSec,
+		container: 'mp4',
 		brands,
 		capabilities
 	};
