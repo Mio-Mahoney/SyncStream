@@ -842,24 +842,31 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		// A directly-playable file needs no MSE on the host: it has the file on
 		// disk, so it plays it. Segmenting for our own playback would cost the
 		// host CPU to arrive at a worse copy of what it already has.
-		if (probe.tier === 'direct') {
+		//
+		// MP4 only. "Direct" means MSE plays these codecs, not that <video>
+		// plays this container: Firefox and Safari play no Matroska at all, and
+		// where Chromium does, it applies the file's CodecDelay its own way. A
+		// Matroska host plays its own stream, which costs a repackage and no
+		// encode, and puts it on exactly the timeline its guests see.
+		const offDisk = probe.tier === 'direct' && probe.container === 'mp4';
+		if (offDisk) {
 			objectUrl = URL.createObjectURL(file);
 			opts.video.src = objectUrl;
 		}
 		// Off disk we are on the file's timeline and the room is on the stream's;
 		// through our own origin we are on the stream's like everyone else.
-		state.setLeadIn(probe.tier === 'direct' ? next.leadInSec : 0);
+		state.setLeadIn(offDisk ? next.leadInSec : 0);
 
 		opts.onSource({ title });
 		for (const link of net.links()) sendReady(link);
 		state.start();
 
-		// Tier-2 files have no such shortcut. After the guests have been told,
+		// Tier-2 and Matroska files have no such shortcut. After the guests have been told,
 		// not before: our own first frame waits on the encoder, and nobody else's
 		// should wait on ours. A failure here is ours alone too - the origin is
 		// up and the room is being served - so it is reported, not thrown as a
 		// rejection of a file that was accepted.
-		if (probe.tier !== 'direct') {
+		if (!offDisk) {
 			try {
 				await playThroughOrigin(next);
 			} catch (err) {

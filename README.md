@@ -109,6 +109,12 @@ PUBLIC_TURN_CREDENTIAL=...
 
 TURN stays the fallback, never the default path (`iceTransportPolicy` is left at `all`), so directly-reachable peers never relay. Note these credentials ship inside a static bundle and are readable by anyone, so point them at something quota'd with short-lived credentials -- never a flat-rate relay you would mind strangers using. §9 has the coturn policy worth copying, including `denied-peer-ip` for RFC1918, since an open relay that reaches internal addresses is an SSRF pivot into your own network.
 
+## What files open
+
+MP4, MOV and M4V (read with mp4box over the moov), and MKV and WebM (read with [Mediabunny](https://mediabunny.dev) over the Cues), all without converting the file first. Both kinds become the same CMAF segments, so guests cannot tell which one the host opened, and Matroska's extra audio and subtitle tracks stay reachable for later. A track whose codec MSE cannot play is converted while it streams where WebCodecs can decode it (tier 2), and refused with the reason where it cannot.
+
+A Matroska file needs its Cues, the keyframe index ffmpeg, mkvmerge and HandBrake all write, so the grid can be planned without reading the film. A file without them (a MediaRecorder or OBS live recording) is indexed by walking it, up to 1 GB; past that the host is told to remux once (`ffmpeg -i in.mkv -c copy out.mkv`). AVI, MPEG-TS and Ogg are not read: TS has no index to cut from, and AVI's usual codecs cannot be decoded in a browser anyway.
+
 ## Platform support
 
 Hosting is a desktop job: it reads a multi-gigabyte local file and may run hardware encodes for hours. Guests are anything, including iOS via `ManagedMediaSource`. Every capability is feature-detected, never inferred from a user agent.

@@ -186,7 +186,7 @@ type TrackState = {
  * shared buffer list, so two overlapping extractions would interleave reads
  * into each other's state.
  */
-class Mutex {
+export class Mutex {
 	#tail: Promise<unknown> = Promise.resolve();
 
 	run<T>(fn: () => Promise<T>): Promise<T> {
@@ -201,7 +201,7 @@ class Mutex {
 }
 
 /** LRU with byte accounting (PLAN.md 7, Phase 2: 200MB cap, regenerate on miss). */
-class SegmentCache {
+export class SegmentCache {
 	#map = new Map<string, Uint8Array>();
 	#bytes = 0;
 	#cap: number;
@@ -478,7 +478,7 @@ function childBoxes(
  *
  * Retitled rather than removed so no size field in the moov has to change.
  */
-function withoutEditList(init: Uint8Array): Uint8Array {
+export function withoutEditList(init: Uint8Array): Uint8Array {
 	const out = init.slice();
 	for (const moov of childBoxes(out, 0, out.byteLength)) {
 		if (moov.type !== 'moov') continue;

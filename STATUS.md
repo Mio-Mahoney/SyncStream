@@ -42,6 +42,8 @@ And the tests measure what they claim (REVIEW §4): landed seeks, painted frames
 
 ## Still open
 
+- **Matroska and WebM** open directly as of December 2026 (`src/lib/media/matroska/`). Tested in Chromium on generated fixtures only: H.264/AAC MKV with B-frames, VP9/Opus WebM, and a cue-less live WebM play for host and guest in sync (`tests/e2e/matroska.spec.ts`). The Vorbis-to-AAC tier 2 path is untested here because the open-source Chromium in CI has no AAC encoder. Not yet measured: a real two-hour MKV against the Phase 2 table, HEVC open-GOP files, and Safari/Firefox. Audio segment times in the manifest are the video cut times, so a segment's first audio frame can start up to one frame (~21 ms) after its timeline entry; Shaka tolerates that, and the MP4 path has no such gap.
+
 - **Phase 5's criterion** (four guests hold native over a 12 Mbps host uplink) is unmet, as PLAN.md §11 records in detail. `mesh.spec.ts` still carries a `test.fail()` for it. The host's uplink is not reduced by the mesh today.
 - **Drift over 30 minutes on two machines** has never been measured. The suite asserts single samples under 0.5 s on one machine.
 - **Codec asymmetry's first pick** is windowed, but the e2e spec does not assert which rung the first segment came from.

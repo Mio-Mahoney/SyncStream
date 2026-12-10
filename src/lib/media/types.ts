@@ -82,6 +82,11 @@ export type ProbeResult = {
 	videoAction: TrackAction;
 	audioAction: TrackAction;
 	durationSec: number;
+	/**
+	 * Which origin reads the file: mp4box over the moov (MP4, MOV), or the
+	 * Matroska reader over the Cues (MKV, WebM). Both emit the same CMAF.
+	 */
+	container: 'mp4' | 'matroska';
 	brands: string[];
 	capabilities: Capabilities;
 };

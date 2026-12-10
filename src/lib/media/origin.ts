@@ -10,6 +10,7 @@
 
 import { buildMpd, frameRateAttr } from './manifest';
 import { createSource } from './source';
+import { createMatroskaSource } from './matroska/source';
 import { createLadder, type Ladder } from './ladder';
 import {
 	LADDER,
@@ -33,7 +34,10 @@ export async function createOrigin(file: File, probe: ProbeResult): Promise<Orig
 		throw new Error(probe.reason);
 	}
 
-	const source = await createSource(file, probe);
+	const source =
+		probe.container === 'matroska'
+			? await createMatroskaSource(file, probe)
+			: await createSource(file, probe);
 
 	let ladder: Ladder;
 	try {
