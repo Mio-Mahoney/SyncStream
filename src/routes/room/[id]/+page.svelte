@@ -18,7 +18,8 @@
 	import { roomPhase } from '$lib/room/phase';
 	import FaultNotice from '$lib/FaultNotice.svelte';
 	import { fallbackName, readName, saveName } from '$lib/identity';
-	import { tierMessage } from '$lib/media/probe';
+	import { soundtrackNote, tierMessage } from '$lib/media/probe';
+	import type { SoundtrackChoice } from '$lib/media/shaka/config';
 	import type { Link } from '$lib/media/remote';
 	import type { ProbeResult } from '$lib/media/types';
 	import { FaultError, faultOf, type Fault } from '$lib/protocol/control';
@@ -109,6 +110,10 @@
 	 * actually playing.
 	 */
 	let converting = $state('');
+	/** The film's audio tracks this browser had to leave out, for the host who chose it. */
+	let leftOut = $state('');
+	/** What this viewer can switch the sound to. Their own business, like volume. */
+	let soundtracks = $state<SoundtrackChoice[]>([]);
 	/**
 	 * What the room is watching, as the host names it. Both roles hold it and both
 	 * render it under the player: the host learns it from `onSource` (it is their
@@ -414,7 +419,8 @@
 			onPaused: (by, you) => {
 				pausedBy = by ?? '';
 				pausedByYou = you;
-			}
+			},
+			onSoundtracks: (choices) => (soundtracks = choices)
 		});
 		hostedCode = host.code;
 		shareUrl = host.shareUrl;
@@ -483,6 +489,7 @@
 				pausedBy = by ?? '';
 				pausedByYou = you;
 			},
+			onSoundtracks: (choices) => (soundtracks = choices),
 			onError: (e) => (error = e.message),
 			// The film is already stopped by the time this runs: `ready` takes the
 			// player off screen, and only off screen - `hidden` is display:none,
@@ -524,6 +531,7 @@
 			// Assigned either way: a second film that plays off disk has to retire
 			// the first one's note, not inherit it.
 			converting = probe.tier === 'direct' ? '' : tierMessage(probe, true);
+			leftOut = soundtrackNote(probe) ?? '';
 			cannotPlay = [];
 		} catch (err) {
 			// The engine has already told the room; this is the host's own copy,
@@ -797,6 +805,8 @@
 				{duration}
 				onToggle={togglePlay}
 				onSeek={seek}
+				{soundtracks}
+				onSoundtrack={(label) => (host ?? guest)?.selectSoundtrack(label)}
 			/>
 
 			<!--
@@ -939,7 +949,7 @@
 				{name}
 				onRename={rename}
 				title={film}
-				note={converting}
+				note={[converting, leftOut].filter(Boolean).join(' ')}
 				{barrierEnabled}
 				onToggleBarrier={toggleBarrier}
 				{changing}

@@ -1,0 +1,167 @@
+import { expect, test, type Page } from '@playwright/test';
+import { openGuest, openHost, snapshot, until, videoTime } from './helpers';
+
+/**
+ * A film with several audio tracks: an E-AC-3 default no desktop Chromium
+ * decodes, then Spanish and an English commentary in AAC. It used to be judged
+ * by its first audio track alone, and refused. It plays on the others, the
+ * host is told which one was left out, and every viewer picks their own.
+ */
+const FILM = 'multi-audio.mp4';
+const SPANISH = 'Español';
+const COMMENTARY = "English · Director's commentary";
+
+/** The fixture's tones, one per track: what each soundtrack sounds like. */
+const SPANISH_HZ = 660;
+const COMMENTARY_HZ = 880;
+
+const options = (page: Page) => page.getByTestId('soundtrack-option');
+
+/**
+ * The loudest frequency coming out of the page's <video>, in Hz. The oracle
+ * for "this is the soundtrack being heard", which the player's own idea of
+ * its active track is not: it is what the element actually plays.
+ */
+const heardHz = (page: Page): Promise<number> =>
+	page.evaluate(async () => {
+		const video = document.querySelector('video') as HTMLVideoElement & {
+			captureStream(): MediaStream;
+		};
+		const ctx = new AudioContext();
+		try {
+			const analyser = ctx.createAnalyser();
+			analyser.fftSize = 8192;
+			ctx.createMediaStreamSource(video.captureStream()).connect(analyser);
+			await new Promise((r) => setTimeout(r, 500));
+			const bins = new Float32Array(analyser.frequencyBinCount);
+			analyser.getFloatFrequencyData(bins);
+			let loudest = 1;
+			for (let i = 1; i < bins.length; i++) if (bins[i] > bins[loudest]) loudest = i;
+			return (loudest * ctx.sampleRate) / analyser.fftSize;
+		} finally {
+			await ctx.close();
+		}
+	});
+
+const near = (hz: number) => (heard: number) => Math.abs(heard - hz) < 20;
+
+async function openMenu(page: Page) {
+	await page.getByTestId('soundtrack-button').click();
+	await expect(page.getByTestId('soundtrack-menu')).toBeVisible();
+}
+
+test('a film whose default soundtrack cannot be decoded plays on the others, and says so', async ({
+	page
+}) => {
+	const { errors } = await openHost(page, FILM);
+	await until(
+		() => snapshot(page),
+		(s) => s.tier === 'direct',
+		{ what: 'the film to be accepted, not refused', timeout: 45_000 }
+	);
+
+	// Named, with its codec, beside the film it is missing from.
+	const note = page.getByTestId('host-note');
+	await expect(note).toContainText('"English" (E-AC-3)');
+	await expect(note).toContainText('left out');
+
+	// The host plays it through its own origin, where the choice is.
+	await until(
+		() => snapshot(page),
+		(s) => s.soundtrack === 0,
+		{ what: "the host's player to start on the default soundtrack", timeout: 30_000 }
+	);
+	await page.getByTestId('play').click();
+	await until(() => heardHz(page), near(SPANISH_HZ), {
+		what: 'the host to hear the Spanish soundtrack',
+		timeout: 30_000
+	});
+
+	await openMenu(page);
+	await expect(options(page)).toHaveText([SPANISH, COMMENTARY]);
+	await expect(options(page).first()).toHaveAttribute('aria-checked', 'true');
+
+	// By keyboard: the menu opens on the choice in force, and Escape gives the
+	// focus back to the button that opened it.
+	await expect(options(page).first()).toBeFocused();
+	await page.keyboard.press('ArrowDown');
+	await expect(options(page).nth(1)).toBeFocused();
+	await page.keyboard.press('Escape');
+	await expect(page.getByTestId('soundtrack-menu')).toBeHidden();
+	await expect(page.getByTestId('soundtrack-button')).toBeFocused();
+
+	await page.keyboard.press('Enter');
+	await expect(options(page).first()).toBeFocused();
+	await page.keyboard.press('ArrowDown');
+	await page.keyboard.press('Enter');
+	await expect(page.getByTestId('soundtrack-menu')).toBeHidden();
+	await until(
+		() => snapshot(page),
+		(s) => s.soundtrack === 1,
+		{ what: 'the host to switch to the commentary', timeout: 30_000 }
+	);
+	await until(() => heardHz(page), near(COMMENTARY_HZ), {
+		what: 'the host to hear the commentary',
+		timeout: 30_000
+	});
+	await openMenu(page);
+	await expect(options(page).nth(1)).toHaveAttribute('aria-checked', 'true');
+	expect(errors, 'host page errors').toEqual([]);
+});
+
+test('each viewer picks their own soundtrack, and the room plays on in sync', async ({
+	page,
+	context
+}) => {
+	const { code, secret } = await openHost(page, FILM);
+	const { page: guest, errors } = await openGuest(context, { code, secret });
+	await until(
+		() => snapshot(guest),
+		(s) => s.ttff !== null && s.soundtrack === 0,
+		{ what: 'the guest to play the default soundtrack', timeout: 60_000 }
+	);
+
+	await page.getByTestId('play').click();
+	await until(
+		() => snapshot(guest),
+		(s) => s.playing && Math.abs(s.drift) < 0.5,
+		{ what: 'the guest to lock onto the host clock', timeout: 30_000 }
+	);
+
+	await until(() => heardHz(guest), near(SPANISH_HZ), {
+		what: 'the guest to hear the Spanish soundtrack',
+		timeout: 30_000
+	});
+
+	await openMenu(guest);
+	await expect(options(guest)).toHaveText([SPANISH, COMMENTARY]);
+	await options(guest).nth(1).click();
+	await expect(guest.getByTestId('soundtrack-menu')).toBeHidden();
+
+	await until(
+		() => snapshot(guest),
+		(s) => s.soundtrack === 1,
+		{ what: 'the guest to switch to the commentary', timeout: 30_000 }
+	);
+	await until(() => heardHz(guest), near(COMMENTARY_HZ), {
+		what: 'the guest to hear the commentary',
+		timeout: 30_000
+	});
+	// Sound is the viewer's own business: the host heard nothing change.
+	expect((await snapshot(page)).soundtrack).toBe(0);
+	expect(near(SPANISH_HZ)(await heardHz(page)), 'the host still hears Spanish').toBe(true);
+
+	// And the film went on through the switch: same room, same moment, no stall.
+	const at = await videoTime(guest);
+	await until(
+		() => videoTime(guest),
+		(t) => t > at + 3,
+		{ what: 'the guest playhead to keep moving after the switch', timeout: 30_000 }
+	);
+	const after = await snapshot(guest);
+	expect(after.playing).toBe(true);
+	expect(Math.abs(after.drift), 'drift after the switch').toBeLessThan(0.5);
+	expect(after.stalls, 'stalls through the switch').toBe(0);
+	expect((await snapshot(page)).playing, 'the room was never paused for it').toBe(true);
+	expect(errors, 'guest page errors').toEqual([]);
+});

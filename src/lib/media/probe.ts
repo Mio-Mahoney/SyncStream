@@ -25,10 +25,18 @@ import { createFile, MP4BoxBuffer } from 'mp4box';
 import type { Box, ISOFile, Movie, SampleEntry, Track as Mp4Track } from 'mp4box';
 import type { FaultCode } from '$lib/protocol/control';
 import { memoryBytes, type ByteSource } from '$lib/media/bytes';
+import {
+	defaultFirst,
+	normalizeLanguage,
+	soundtrackLabels,
+	trackTitle
+} from '$lib/media/soundtracks';
 import type {
 	AudioTrackInfo,
 	Capabilities,
 	ProbeResult,
+	RefusedSoundtrack,
+	Soundtrack,
 	Tier,
 	TrackAction,
 	TrackInfo,
@@ -401,6 +409,8 @@ async function videoTrackInfo(
 }
 
 async function audioTrackInfo(iso: ISOFile, t: Mp4Track): Promise<AudioTrackInfo> {
+	const language = normalizeLanguage(t.language);
+	const trak = iso.getTrackById(t.id);
 	return {
 		id: t.id,
 		kind: 'audio',
@@ -410,8 +420,25 @@ async function audioTrackInfo(iso: ISOFile, t: Mp4Track): Promise<AudioTrackInfo
 		channels: t.audio?.channel_count || 0,
 		sampleRate: t.audio?.sample_rate || 0,
 		bitrate: finiteBitrate(t.bitrate),
-		description: await audioDescription(iso, t.id)
+		description: await audioDescription(iso, t.id),
+		language,
+		title: trackTitle(udtaName(trak) ?? t.name, language),
+		// tkhd's track_enabled bit. Muxers set it on the one track of each kind
+		// to play by default and clear it on the alternatives.
+		isDefault: ((trak?.tkhd?.flags ?? 1) & 1) === 1
 	};
+}
+
+/** The title a muxer keeps in the track's udta `name` box, which mp4box leaves unparsed. */
+function udtaName(trak: ReturnType<ISOFile['getTrackById']> | undefined): string | null {
+	const box = trak?.udta?.boxes?.find((b) => b.type === 'name') as
+		{ data?: Uint8Array } | undefined;
+	if (!box?.data?.length) return null;
+	try {
+		return new TextDecoder('utf-8', { fatal: true }).decode(box.data);
+	} catch {
+		return null;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -568,7 +595,8 @@ type Verdict = { action: TrackAction; reason: string | null };
 async function classifyTrack(
 	info: TrackInfo,
 	checker: TypeSupportChecker | null,
-	caps: Capabilities
+	caps: Capabilities,
+	subject = `${info.kind} track`
 ): Promise<Verdict> {
 	if (isPlayable(info, checker)) return { action: 'passthrough', reason: null };
 
@@ -579,14 +607,14 @@ async function classifyTrack(
 	if (!caps.webCodecs) {
 		return {
 			action: 'none',
-			reason: `The ${kind} track is ${label}, which this browser cannot play, and this browser has no WebCodecs support, so there is nothing here that can convert it to ${target}.`
+			reason: `The ${subject} is ${label}, which this browser cannot play, and this browser has no WebCodecs support, so there is nothing here that can convert it to ${target}.`
 		};
 	}
 
 	if (!(await isDecodable(info))) {
 		return {
 			action: 'none',
-			reason: `The ${kind} track is ${label} and this browser cannot decode it, so it cannot be converted to ${target} either.`
+			reason: `The ${subject} is ${label} and this browser cannot decode it, so it cannot be converted to ${target} either.`
 		};
 	}
 
@@ -594,7 +622,7 @@ async function classifyTrack(
 	if (!encodable) {
 		return {
 			action: 'none',
-			reason: `The ${kind} track is ${label}, which this browser cannot play. It can be decoded, but this browser has no ${target} encoder to convert it into.`
+			reason: `The ${subject} is ${label}, which this browser cannot play. It can be decoded, but this browser has no ${target} encoder to convert it into.`
 		};
 	}
 
@@ -602,9 +630,14 @@ async function classifyTrack(
 }
 
 /** "the AC-3 audio track must be converted to AAC" */
-function transcodeClause(info: TrackInfo): string {
+function transcodeClause(info: TrackInfo, subject = `${info.kind} track`): string {
 	const target = info.kind === 'video' ? 'H.264' : 'AAC';
-	return `the ${codecLabel(info.codec)} ${info.kind} track must be converted to ${target}`;
+	return `the ${codecLabel(info.codec)} ${subject} must be converted to ${target}`;
+}
+
+/** How a sentence names one audio track: by its label once there are several to tell apart. */
+function audioSubject(label: string, several: boolean): string {
+	return several ? `audio track "${label}"` : 'audio track';
 }
 
 /** "H.264 video and AAC audio" */
@@ -612,13 +645,15 @@ function passthroughList(tracks: TrackInfo[]): string {
 	return tracks.map((t) => `${codecLabel(t.codec)} ${t.kind}`).join(' and ');
 }
 
-function directReason(video: VideoTrackInfo | null, audio: AudioTrackInfo | null): string {
-	const present = [video, audio].filter((t): t is TrackInfo => t !== null);
+function directReason(video: VideoTrackInfo | null, soundtracks: Soundtrack[]): string {
+	// One entry per codec, not per soundtrack: three AAC tracks are "AAC audio".
+	const audio = [...new Map(soundtracks.map((s) => [codecLabel(s.info.codec), s.info])).values()];
+	const present = [...(video ? [video] : []), ...audio];
 	const list = passthroughList(present);
 	const verb = present.length > 1 ? 'play' : 'plays';
 	const missing = !video
 		? ' The file has no video track.'
-		: !audio
+		: soundtracks.length === 0
 			? ' The file has no audio track.'
 			: '';
 	return `${list} ${verb} natively here, so the file streams untouched.${missing}`;
@@ -736,9 +771,9 @@ function rejected(
 		code,
 		...(remedy ? { remedy } : {}),
 		video: null,
-		audio: null,
 		videoAction: 'none',
-		audioAction: 'none',
+		soundtracks: [],
+		refusedSoundtracks: [],
 		durationSec: 0,
 		brands: [],
 		capabilities
@@ -773,17 +808,18 @@ export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 		return { ...result, brands };
 	}
 
-	// The first of each. PLAN.md 4.5 has one video and one audio representation;
-	// alternate language or commentary tracks are not in scope and picking the
-	// first is the same choice every player makes by default.
+	// The first video track: one picture, cut into rungs. Every audio track:
+	// languages and commentaries are each a soundtrack a viewer can pick.
 	const videoSrc = info.videoTracks?.[0];
-	const audioSrc = info.audioTracks?.[0];
-
 	const video = videoSrc ? await videoTrackInfo(file, iso, videoSrc) : null;
-	const audio = audioSrc ? await audioTrackInfo(iso, audioSrc) : null;
+	const audio = await Promise.all((info.audioTracks ?? []).map((t) => audioTrackInfo(iso, t)));
 
 	const movieDurationSec = info.timescale > 0 ? (info.duration || 0) / info.timescale : 0;
-	const durationSec = Math.max(movieDurationSec, video?.durationSec ?? 0, audio?.durationSec ?? 0);
+	const durationSec = Math.max(
+		movieDurationSec,
+		video?.durationSec ?? 0,
+		...audio.map((a) => a.durationSec)
+	);
 
 	return judgeTracks({ video, audio, durationSec, brands }, capabilities);
 }
@@ -791,7 +827,8 @@ export async function probeFile(file: ByteSource): Promise<ProbeResult> {
 /** What a film's tracks are, before anyone has said whether they can be played. */
 export type TrackFacts = {
 	video: VideoTrackInfo | null;
-	audio: AudioTrackInfo | null;
+	/** Every audio track, in the film's own order. */
+	audio: AudioTrackInfo[];
 	durationSec: number;
 	brands: string[];
 };
@@ -808,7 +845,7 @@ export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Prom
 	const capabilities = known ?? (await detectCapabilities());
 	const { video, audio, durationSec, brands } = facts;
 
-	if (!video && !audio) {
+	if (!video && audio.length === 0) {
 		const result = rejected(
 			'empty',
 			'This file has no video and no audio track, only metadata, so there is nothing to play.',
@@ -824,19 +861,39 @@ export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Prom
 			'This browser has neither MediaSource nor ManagedMediaSource, so it cannot play a segmented stream at all, whatever the file contains. Hosting needs a current desktop browser.',
 			capabilities
 		);
-		return { ...result, video, audio, brands, durationSec };
+		return { ...result, video, brands, durationSec };
 	}
 
 	const videoVerdict: Verdict = video
 		? await classifyTrack(video, checker, capabilities)
 		: { action: 'none', reason: null };
-	const audioVerdict: Verdict = audio
-		? await classifyTrack(audio, checker, capabilities)
-		: { action: 'none', reason: null };
 
-	const blockers = [videoVerdict.reason, audioVerdict.reason].filter(
-		(r): r is string => r !== null
-	);
+	// Labelled together, so a label tells apart tracks that are offered from
+	// ones that are not as well as from each other.
+	const labels = soundtrackLabels(audio);
+	const several = audio.length > 1;
+	const soundtracks: Soundtrack[] = [];
+	const refusedSoundtracks: RefusedSoundtrack[] = [];
+	for (const [i, info] of audio.entries()) {
+		const verdict = await classifyTrack(
+			info,
+			checker,
+			capabilities,
+			audioSubject(labels[i], several)
+		);
+		if (verdict.action === 'none') {
+			refusedSoundtracks.push({ info, label: labels[i], reason: verdict.reason ?? '' });
+		} else {
+			soundtracks.push({ info, action: verdict.action, label: labels[i] });
+		}
+	}
+
+	const blockers = [videoVerdict.reason].filter((r): r is string => r !== null);
+	// A film with sound has to keep some. One soundtrack this browser can play
+	// is enough; the rest are left out and the host is told which.
+	if (audio.length > 0 && soundtracks.length === 0) {
+		blockers.push(...refusedSoundtracks.map((r) => r.reason));
+	}
 
 	// Sparse keyframes block every tier, whatever the codecs said: the segment
 	// grid is shared by all representations, so neither passthrough nor
@@ -847,6 +904,7 @@ export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Prom
 		blockers.push(sparseKeyframeReason(video));
 	}
 
+	const ordered = defaultFirst(soundtracks);
 	let tier: Tier;
 	let reason: string;
 	let code: FaultCode = 'unknown';
@@ -857,15 +915,12 @@ export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Prom
 		// rarer and more specific one, and a file that is wrong both ways is
 		// told both truths but coded by the one it must fix first.
 		code = video && video.maxRapGapSec > MAX_RAP_GAP_SEC ? 'keyframes' : 'codec';
-	} else if (videoVerdict.action === 'transcode' || audioVerdict.action === 'transcode') {
+	} else if (videoVerdict.action === 'transcode' || ordered.some((s) => s.action === 'transcode')) {
 		tier = 'transcode';
-		const clauses: string[] = [];
-		if (video && videoVerdict.action === 'transcode') clauses.push(transcodeClause(video));
-		if (audio && audioVerdict.action === 'transcode') clauses.push(transcodeClause(audio));
-		reason = `This file cannot stream untouched: ${clauses.join(' and ')}.`;
+		reason = `This file cannot stream untouched: ${transcodeClauses(video, videoVerdict.action, ordered).join(' and ')}.`;
 	} else {
 		tier = 'direct';
-		reason = directReason(video, audio);
+		reason = directReason(video, ordered);
 	}
 
 	return {
@@ -873,13 +928,29 @@ export async function judgeTracks(facts: TrackFacts, known?: Capabilities): Prom
 		reason,
 		code,
 		video,
-		audio,
 		videoAction: videoVerdict.action,
-		audioAction: audioVerdict.action,
+		soundtracks: tier === 'reject' ? [] : ordered,
+		refusedSoundtracks,
 		durationSec,
 		brands,
 		capabilities
 	};
+}
+
+function transcodeClauses(
+	video: VideoTrackInfo | null,
+	videoAction: TrackAction,
+	soundtracks: Soundtrack[]
+): string[] {
+	const clauses: string[] = [];
+	if (video && videoAction === 'transcode') clauses.push(transcodeClause(video));
+	const several = soundtracks.length > 1;
+	for (const s of soundtracks) {
+		if (s.action === 'transcode') {
+			clauses.push(transcodeClause(s.info, audioSubject(s.label, several)));
+		}
+	}
+	return clauses;
 }
 
 /** What one init segment declares: the parsed file, and the first track of each kind. */
@@ -914,6 +985,21 @@ export async function readInit(init: Uint8Array): Promise<InitTracks | null> {
 }
 
 /**
+ * The soundtracks a playable film goes without, for the host: they chose the
+ * film and would otherwise not know the commentary they wanted is missing.
+ */
+export function soundtrackNote(p: ProbeResult): string | null {
+	const left = p.refusedSoundtracks;
+	if (p.tier === 'reject' || left.length === 0) return null;
+	const named = left.map((r) => `"${r.label}" (${codecLabel(r.info.codec)})`);
+	const list =
+		named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`;
+	return left.length === 1
+		? `The audio track ${list} is left out: this browser can't play it or convert it.`
+		: `The audio tracks ${list} are left out: this browser can't play them or convert them.`;
+}
+
+/**
  * PLAN.md 4.3 sequencing. The probe classifies honestly in Phase 2 but the
  * transcoder lands in Phase 4, so the UI needs to distinguish "we will convert
  * this" from "we could convert this, and that code does not exist yet". Neither
@@ -923,10 +1009,7 @@ export async function readInit(init: Uint8Array): Promise<InitTracks | null> {
 export function tierMessage(p: ProbeResult, transcoderAvailable: boolean): string {
 	if (p.tier !== 'transcode') return p.reason;
 
-	const clauses: string[] = [];
-	if (p.video && p.videoAction === 'transcode') clauses.push(transcodeClause(p.video));
-	if (p.audio && p.audioAction === 'transcode') clauses.push(transcodeClause(p.audio));
-	const list = clauses.join(' and ');
+	const list = transcodeClauses(p.video, p.videoAction, p.soundtracks).join(' and ');
 
 	return transcoderAvailable
 		? `This file needs transcoding: ${list}. The host converts it while it streams.`

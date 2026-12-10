@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { SoundtrackChoice } from '$lib/media/shaka/config';
+
 	/**
 	 * The player's control bar. Playback intent is not ours to decide: play,
 	 * pause and seek are routed out through callbacks so the host stays the one
@@ -21,10 +23,23 @@
 		duration: number;
 		onToggle: () => void;
 		onSeek: (seconds: number) => void;
+		/** This viewer's own choice of sound, like volume: never synced. */
+		soundtracks: SoundtrackChoice[];
+		onSoundtrack: (label: string) => void;
 	}
 
-	let { video, container, ready, playing, currentTime, duration, onToggle, onSeek }: Props =
-		$props();
+	let {
+		video,
+		container,
+		ready,
+		playing,
+		currentTime,
+		duration,
+		onToggle,
+		onSeek,
+		soundtracks,
+		onSoundtrack
+	}: Props = $props();
 
 	const SKIP = 5;
 
@@ -54,6 +69,13 @@
 	 * hides at all. That is the distinction the pseudo-class exists to draw.
 	 */
 	let focusWithin = $state(false);
+	/** The soundtrack menu is up. A menu that vanished mid-choice would be a trap. */
+	let menuOpen = $state(false);
+	let menuButton = $state<HTMLButtonElement>();
+	let menu = $state<HTMLElement>();
+	/** One soundtrack is no choice, so there is nothing to show. */
+	const choosable = $derived(soundtracks.length > 1);
+	const activeSoundtrack = $derived(soundtracks.find((s) => s.active));
 	let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const IDLE_MS = 2500;
@@ -69,7 +91,9 @@
 	 * Only while playing: a paused film with no controls is a dead end, since
 	 * nothing else on a fullscreen screen says how to start it again.
 	 */
-	const chromeHidden = $derived(fullscreen && playing && idle && !hovering && !focusWithin);
+	const chromeHidden = $derived(
+		fullscreen && playing && idle && !hovering && !focusWithin && !menuOpen
+	);
 
 	function wake() {
 		idle = false;
@@ -161,6 +185,74 @@
 		applyVolume();
 	}
 
+	function items(): HTMLElement[] {
+		return [...(menu?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+	}
+
+	function openMenu() {
+		menuOpen = true;
+		// After the menu renders: focus lands on the choice in force, so a
+		// keyboard starts where the viewer already is.
+		queueMicrotask(() => {
+			const all = items();
+			(all.find((el) => el.getAttribute('aria-checked') === 'true') ?? all[0])?.focus();
+		});
+	}
+
+	function closeMenu(refocus: boolean) {
+		menuOpen = false;
+		if (refocus) menuButton?.focus();
+	}
+
+	function pick(label: string) {
+		onSoundtrack(label);
+		closeMenu(true);
+	}
+
+	function onMenuKey(e: KeyboardEvent) {
+		const all = items();
+		const at = all.indexOf(document.activeElement as HTMLElement);
+		switch (e.key) {
+			case 'Escape':
+				e.preventDefault();
+				e.stopPropagation();
+				closeMenu(true);
+				break;
+			case 'ArrowDown':
+				e.preventDefault();
+				all[(at + 1) % all.length]?.focus();
+				break;
+			case 'ArrowUp':
+				e.preventDefault();
+				all[(at - 1 + all.length) % all.length]?.focus();
+				break;
+			case 'Home':
+				e.preventDefault();
+				all[0]?.focus();
+				break;
+			case 'End':
+				e.preventDefault();
+				all.at(-1)?.focus();
+				break;
+			case 'Tab':
+				closeMenu(false);
+				break;
+		}
+	}
+
+	/** Anywhere else closes it, as every menu does. */
+	function onWindowPointerDown(e: PointerEvent) {
+		wake();
+		if (!menuOpen) return;
+		const target = e.target as Node | null;
+		if (menu?.contains(target) || menuButton?.contains(target)) return;
+		closeMenu(false);
+	}
+
+	$effect(() => {
+		if (!choosable || !ready) menuOpen = false;
+	});
+
 	async function toggleFullscreen() {
 		const target = container ?? video;
 		if (document.fullscreenElement) await document.exitFullscreen();
@@ -233,7 +325,7 @@
 <svelte:window
 	onkeydown={onKey}
 	onpointermove={wake}
-	onpointerdown={wake}
+	onpointerdown={onWindowPointerDown}
 	onfullscreenchange={() => (fullscreenEl = document.fullscreenElement)}
 />
 
@@ -340,6 +432,78 @@
 		Inline there is no slack to distribute, so it does nothing either way.
 	-->
 	<div class="order-5 ml-auto flex shrink-0 items-center gap-1.5 sm:ml-0">
+		{#if choosable}
+			<!--
+				Above the bar, over the foot of the picture: below it there is
+				nothing in fullscreen, and the page in the window.
+			-->
+			<div class="relative">
+				<button
+					bind:this={menuButton}
+					onclick={() => (menuOpen ? closeMenu(false) : openMenu())}
+					class="flex h-8 w-8 items-center justify-center rounded text-moonstone-900 transition hover:bg-vanilla-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-moonstone-500 {menuOpen
+						? 'bg-vanilla-400'
+						: ''}"
+					title={activeSoundtrack ? `Soundtrack: ${activeSoundtrack.label}` : 'Soundtrack'}
+					aria-label="Soundtrack"
+					aria-haspopup="menu"
+					aria-expanded={menuOpen}
+					data-testid="soundtrack-button"
+				>
+					<svg
+						class="h-4 w-4"
+						viewBox="0 0 16 16"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.4"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+						aria-hidden="true"
+					>
+						<path
+							d="M2.5 2.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H7l-3 2.5v-2.5H2.5a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z"
+						/>
+						<path d="M5 6.5v1M7 5v4M9 5.75v2.5M11 6.5v1" />
+					</svg>
+				</button>
+				{#if menuOpen}
+					<div
+						bind:this={menu}
+						role="menu"
+						tabindex="-1"
+						aria-label="Soundtrack"
+						onkeydown={onMenuKey}
+						class="absolute bottom-full right-0 z-20 mb-2 max-h-60 w-max min-w-44 max-w-72 overflow-y-auto rounded-md bg-vanilla-100 py-1 shadow-lg ring-1 ring-moonstone-900/10"
+						data-testid="soundtrack-menu"
+					>
+						{#each soundtracks as s (s.repId)}
+							<button
+								role="menuitemradio"
+								aria-checked={s.active}
+								onclick={() => pick(s.label)}
+								class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-moonstone-900 transition hover:bg-vanilla-300 focus-visible:bg-vanilla-300 focus-visible:outline-none"
+								data-testid="soundtrack-option"
+								data-active={s.active}
+							>
+								<svg
+									class="h-3.5 w-3.5 shrink-0 text-tangerine-700 {s.active ? '' : 'invisible'}"
+									viewBox="0 0 16 16"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="2"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+									aria-hidden="true"
+								>
+									<path d="M3 8.5l3.2 3L13 4.5" />
+								</svg>
+								<span class="min-w-0 break-words">{s.label}</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
+			</div>
+		{/if}
 		<button
 			onclick={toggleMute}
 			class="flex h-8 w-8 items-center justify-center rounded text-moonstone-900 transition hover:bg-vanilla-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-moonstone-500"

@@ -29,6 +29,7 @@ import type { Track } from '$lib/protocol/control';
 import {
 	SEGMENT_TARGET_SEC,
 	type ManifestInput,
+	type ManifestSoundtrack,
 	type RepresentationInfo,
 	type TrackIndex
 } from '$lib/media/types';
@@ -99,14 +100,14 @@ function iso8601Duration(seconds: number): string {
 	return out;
 }
 
-/** Every string we emit lands in an attribute, so one escaper covers the file. */
+/** For attribute values. */
 function esc(value: string): string {
-	return value
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&apos;');
+	return escText(value).replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+
+/** For element text, such as a soundtrack's label: the film's own words. */
+function escText(value: string): string {
+	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /** Timescale units and bandwidths are xs:unsignedInt/Long; a stray float is invalid XML. */
@@ -270,39 +271,48 @@ function videoAdaptationSet(index: TrackIndex, reps: RepresentationInfo[], extra
 
 const CHANNEL_CONFIG_SCHEME = 'urn:mpeg:dash:23003:3:audio_channel_configuration:2011';
 
-function audioAdaptationSet(index: TrackIndex, reps: RepresentationInfo[]) {
+const ROLE_SCHEME = 'urn:mpeg:dash:role:2011';
+
+/**
+ * One soundtrack. PLAN.md 4.4: audio is never re-encoded for bitrate, so the
+ * set holds one Representation and video rung selection can never reach it.
+ * Each soundtrack has a set of its own because each has its own grid: another
+ * timescale or frame size cuts at slightly different times.
+ *
+ * The Label is what a player lists and selects by, so labels are unique
+ * (soundtracks.ts). The first soundtrack is the default, and Role main is
+ * what tells the player to start on it.
+ */
+function audioAdaptationSet(s: ManifestSoundtrack, position: number) {
 	const pad = '    ';
-	// PLAN.md 4.4: audio is never re-encoded for bitrate, so this set holds one
-	// Representation and video rung selection can never reach it.
+	const { rep } = s;
 	const attrs = [
-		'id="1"',
+		`id="${int(position + 1)}"`,
 		'contentType="audio"',
-		`mimeType="${esc(reps[0].mimeType)}"`,
-		'lang="und"',
+		`mimeType="${esc(rep.mimeType)}"`,
+		`lang="${esc(s.language)}"`,
 		'segmentAlignment="true"',
 		'subsegmentAlignment="true"',
 		'startWithSAP="1"',
 		'subsegmentStartsWithSAP="1"'
 	];
-
-	const lines = [`${pad}<AdaptationSet ${attrs.join(' ')}>`];
-	lines.push(...segmentTemplate(index, 'audio', `${pad}  `));
-	for (const rep of reps) {
-		const repAttrs = [
-			`id="${int(rep.repId)}"`,
-			`codecs="${esc(rep.codec)}"`,
-			`bandwidth="${int(rep.bandwidth, 1)}"`
-		];
-		if (rep.audioSampleRate) repAttrs.push(`audioSamplingRate="${int(rep.audioSampleRate)}"`);
-		lines.push(`${pad}  <Representation ${repAttrs.join(' ')}>`);
-		lines.push(
-			`${pad}    <AudioChannelConfiguration schemeIdUri="${CHANNEL_CONFIG_SCHEME}"` +
-				` value="${int(rep.audioChannels ?? 2, 1)}"/>`
-		);
-		lines.push(`${pad}  </Representation>`);
-	}
-	lines.push(`${pad}</AdaptationSet>`);
-	return lines;
+	const repAttrs = [
+		`id="${int(rep.repId)}"`,
+		`codecs="${esc(rep.codec)}"`,
+		`bandwidth="${int(rep.bandwidth, 1)}"`
+	];
+	if (rep.audioSampleRate) repAttrs.push(`audioSamplingRate="${int(rep.audioSampleRate)}"`);
+	return [
+		`${pad}<AdaptationSet ${attrs.join(' ')}>`,
+		`${pad}  <Label>${escText(s.label)}</Label>`,
+		`${pad}  <Role schemeIdUri="${ROLE_SCHEME}" value="${position === 0 ? 'main' : 'alternate'}"/>`,
+		...segmentTemplate(s.index, 'audio', `${pad}  `),
+		`${pad}  <Representation ${repAttrs.join(' ')}>`,
+		`${pad}    <AudioChannelConfiguration schemeIdUri="${CHANNEL_CONFIG_SCHEME}"` +
+			` value="${int(rep.audioChannels ?? 2, 1)}"/>`,
+		`${pad}  </Representation>`,
+		`${pad}</AdaptationSet>`
+	];
 }
 
 /**
@@ -319,10 +329,7 @@ export function buildMpd(input: ManifestInput, extras: MpdExtras = {}): string {
 		input.video && input.video.reps.length > 0 && input.video.index.segments.length > 0
 			? input.video
 			: null;
-	const audio =
-		input.audio && input.audio.reps.length > 0 && input.audio.index.segments.length > 0
-			? input.audio
-			: null;
+	const soundtracks = input.soundtracks.filter((s) => s.index.segments.length > 0);
 
 	// The presentation ends where the segments end, which is not what
 	// `durationSec` measures. S@t values are absolute media timestamps, so the
@@ -339,7 +346,7 @@ export function buildMpd(input: ManifestInput, extras: MpdExtras = {}): string {
 	// one property that cannot be checked from outside this function.
 	const timelineEnd = Math.max(
 		video ? timelineEndSec(video.index) : 0,
-		audio ? timelineEndSec(audio.index) : 0
+		...soundtracks.map((s) => timelineEndSec(s.index))
 	);
 	const duration = iso8601Duration(timelineEnd > 0 ? timelineEnd : input.durationSec);
 	const lines: string[] = [
@@ -355,7 +362,7 @@ export function buildMpd(input: ManifestInput, extras: MpdExtras = {}): string {
 	];
 
 	if (video) lines.push(...videoAdaptationSet(video.index, video.reps, extras));
-	if (audio) lines.push(...audioAdaptationSet(audio.index, audio.reps));
+	soundtracks.forEach((s, i) => lines.push(...audioAdaptationSet(s, i)));
 
 	lines.push('  </Period>', '</MPD>', '');
 	return lines.join('\n');

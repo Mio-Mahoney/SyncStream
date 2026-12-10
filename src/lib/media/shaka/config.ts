@@ -264,6 +264,66 @@ export function bandwidthEstimate(player: shaka.Player): number {
 	return Number.isFinite(est) ? est : 0;
 }
 
+/** A soundtrack as a viewer picks it: its audio rep id and the manifest's label for it. */
+export type SoundtrackChoice = { repId: number; label: string; active: boolean };
+
+/**
+ * How much of the old soundtrack is kept playing while the new one arrives.
+ * Clearing the buffer outright would drop this viewer's buffer to nothing,
+ * which the readiness barrier would read as a stall and pause the room for.
+ */
+const SOUNDTRACK_SWITCH_MARGIN_SEC = 3;
+
+/**
+ * The soundtracks this player can play, in the manifest's order (the default
+ * first). Read off the variants, which carry the rep id and are already
+ * filtered to what this browser decodes, so a soundtrack the host can play
+ * and this guest cannot is simply not offered here.
+ */
+export function soundtrackChoices(player: shaka.Player): SoundtrackChoice[] {
+	const byRep = new Map<number, SoundtrackChoice>();
+	for (const track of player.getVariantTracks()) {
+		const repId = audioRepIdOf(track);
+		if (repId === null) continue;
+		const known = byRep.get(repId);
+		if (known) {
+			known.active ||= track.active;
+			continue;
+		}
+		byRep.set(repId, { repId, label: track.label ?? track.language, active: track.active });
+	}
+	return [...byRep.values()].sort((a, b) => a.repId - b.repId);
+}
+
+/** Switch to the soundtrack the manifest labels `label`. False when there is none. */
+export function chooseSoundtrack(player: shaka.Player, label: string): boolean {
+	const track = player.getAudioTracks().find((t) => t.label === label);
+	if (!track) return false;
+	player.selectAudioTrack(track, SOUNDTRACK_SWITCH_MARGIN_SEC);
+	return true;
+}
+
+/** Calls `cb` whenever the list or the choice may have changed. Returns the unsubscribe. */
+export function onSoundtracksChanged(player: shaka.Player, cb: () => void): () => void {
+	const events = ['trackschanged', 'variantchanged', 'adaptation'];
+	for (const e of events) player.addEventListener(e, cb);
+	return () => {
+		for (const e of events) player.removeEventListener(e, cb);
+	};
+}
+
+/** The active variant's soundtrack, i.e. its audio RepresentationID. */
+export function currentSoundtrack(player: shaka.Player): number | null {
+	const active = player.getVariantTracks().find((track) => track.active);
+	return active === undefined ? null : audioRepIdOf(active);
+}
+
+function audioRepIdOf(track: shaka.extern.Track): number | null {
+	const id = track.originalAudioId;
+	if (id === null || !/^\d+$/.test(id)) return null;
+	return Number(id);
+}
+
 /** The active variant's rung, i.e. its MPD RepresentationID. */
 export function currentRung(player: shaka.Player): number | null {
 	const active = player.getVariantTracks().find((track) => track.active);

@@ -113,8 +113,12 @@ export class Prefetcher {
 	#liveEdge = -1;
 	/** The rung those live fetches are asking for. */
 	#liveRep: number | null = null;
-	/** Whether this film has audio at all, learned from the traffic itself. */
-	#sawAudio = false;
+	/**
+	 * The soundtrack live audio fetches ask for, learned from the traffic
+	 * itself: null until there has been one (and for a film with no sound).
+	 * Each viewer picks their own, so it is ours, not the room's.
+	 */
+	#liveAudioRep: number | null = null;
 	/**
 	 * Live segment requests Shaka is waiting on right now, and when the last one
 	 * settled. Together these are "is the viewer waiting on this link", which is
@@ -198,7 +202,7 @@ export class Prefetcher {
 			this.#liveEdge = segIdx;
 			this.#liveRep = repId;
 		} else {
-			this.#sawAudio = true;
+			this.#liveAudioRep = repId;
 		}
 	}
 
@@ -268,7 +272,7 @@ export class Prefetcher {
 		const reps: { repId: number; track: Track }[] = [...videoRungs]
 			.sort((a, b) => b - a)
 			.map((repId) => ({ repId, track: 'video' as const }));
-		if (this.#sawAudio) reps.push({ repId: NATIVE_REP, track: 'audio' });
+		if (this.#liveAudioRep !== null) reps.push({ repId: this.#liveAudioRep, track: 'audio' });
 		reps.push({ repId: NATIVE_REP, track: 'video' });
 
 		const now = performance.now();

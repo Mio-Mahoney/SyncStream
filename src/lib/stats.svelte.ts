@@ -71,6 +71,8 @@ export type SyncStreamStats = {
 	drift: number;
 	/** Rung currently being played, null before the first variant is chosen. */
 	rung: number | null;
+	/** Soundtrack (audio rep id) being played through Shaka, null when there is none. */
+	soundtrack: number | null;
 	/**
 	 * Bits/sec, Shaka's own ABR estimate. The rung above is a function of this
 	 * and nothing else, which is why it is recorded beside it: under Phase 5 the
@@ -146,6 +148,7 @@ function initial(): SyncStreamStats {
 		clockOffset: 0,
 		drift: 0,
 		rung: null,
+		soundtrack: null,
 		bandwidthEstimate: 0,
 		availableRungs: [],
 		segmentQueue: 0,

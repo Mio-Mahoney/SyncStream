@@ -64,6 +64,7 @@ export type Snapshot = {
 	clockOffset: number;
 	drift: number;
 	rung: number | null;
+	soundtrack: number | null;
 	bandwidthEstimate: number;
 	availableRungs: number[];
 	segmentQueue: number;

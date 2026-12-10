@@ -47,9 +47,33 @@ export type AudioTrackInfo = {
 	sampleRate: number;
 	bitrate: number;
 	description?: Uint8Array;
+	/** BCP 47 (`en`, `pt-BR`), or `und` when the film does not say. */
+	language: string;
+	/** What the film calls this track ("Director's commentary"), if anything. */
+	title: string | null;
+	/** The film marks this track as the one to play when nobody has chosen. */
+	isDefault: boolean;
 };
 
 export type TrackInfo = VideoTrackInfo | AudioTrackInfo;
+
+/**
+ * One audio track the room is offered. A film can carry several (languages,
+ * commentary), and each viewer picks their own: sound has no bearing on sync.
+ */
+export type Soundtrack = {
+	info: AudioTrackInfo;
+	action: 'passthrough' | 'transcode';
+	/** What every screen calls it. Unique within the film, so it can name the choice. */
+	label: string;
+};
+
+/** An audio track in the film that this browser can neither play nor convert. */
+export type RefusedSoundtrack = {
+	info: AudioTrackInfo;
+	label: string;
+	reason: string;
+};
 
 /**
  * PLAN.md 4.8: feature-detect, never UA-sniff. Every capability claim rots, so
@@ -78,9 +102,15 @@ export type ProbeResult = {
 	/** What the host can do about a rejection, when there is something. */
 	remedy?: string;
 	video: VideoTrackInfo | null;
-	audio: AudioTrackInfo | null;
 	videoAction: TrackAction;
-	audioAction: TrackAction;
+	/**
+	 * The soundtracks offered, the default first. A soundtrack's place in this
+	 * list is its audio representation id everywhere downstream: in segment
+	 * keys, in the manifest and on the wire.
+	 */
+	soundtracks: Soundtrack[];
+	/** The film's other audio tracks, left out and said why. */
+	refusedSoundtracks: RefusedSoundtrack[];
 	durationSec: number;
 	brands: string[];
 	capabilities: Capabilities;
@@ -169,10 +199,19 @@ export type RepresentationInfo = {
 	audioSampleRate?: number;
 };
 
+/** One soundtrack as the manifest states it: its own grid, one representation. */
+export type ManifestSoundtrack = {
+	index: TrackIndex;
+	rep: RepresentationInfo;
+	language: string;
+	label: string;
+};
+
 export type ManifestInput = {
 	durationSec: number;
 	video: { index: TrackIndex; reps: RepresentationInfo[] } | null;
-	audio: { index: TrackIndex; reps: RepresentationInfo[] } | null;
+	/** The default first, as `ProbeResult.soundtracks` orders them. */
+	soundtracks: ManifestSoundtrack[];
 };
 
 /**
@@ -194,6 +233,11 @@ export type Origin = {
 	 */
 	readonly leadInSec: number;
 
+	/**
+	 * For video `repId` is the rung; for audio it is the soundtrack's place in
+	 * `ProbeResult.soundtracks`. Audio is never re-encoded for bitrate, so the
+	 * two never meet.
+	 */
 	getInit(repId: number, track: Track): Promise<Uint8Array>;
 	getSegment(repId: number, track: Track, segIdx: number): Promise<Uint8Array>;
 	/**
@@ -203,11 +247,15 @@ export type Origin = {
 	 */
 	release(repId: number, track: Track, segIdx: number): void;
 	/**
-	 * How many segments the track's grid holds, so a request can be checked
-	 * against the exact index rather than a duration-derived guess. Every rep
-	 * of a track shares the grid (the CMAF invariant), so this is per track.
+	 * How many segments a representation's grid holds, so a request can be
+	 * checked against the exact index rather than a duration-derived guess.
+	 * Every video rung shares rep 0's grid (the CMAF invariant); each
+	 * soundtrack has its own. Zero for a representation the manifest does not
+	 * offer, which is how a request for one is refused.
 	 */
-	segmentCount(track: Track): number;
+	segmentCount(repId: number, track: Track): number;
+	/** The longest grid any representation has: where the film ends, in segments. */
+	readonly segments: number;
 
 	/**
 	 * Rungs currently safe to advertise. A rung appears here only once its

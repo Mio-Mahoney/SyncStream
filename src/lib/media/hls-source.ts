@@ -40,10 +40,12 @@ import {
 	parsePlaylist,
 	SAVE_REMEDY,
 	type MediaPlaylist,
+	type Rendition,
 	type Segment,
 	type Variant
 } from '$lib/media/hls';
 import { judgeTracks, playbackChecker, readInit, type InitTracks } from '$lib/media/probe';
+import { normalizeLanguage, trackTitle } from '$lib/media/soundtracks';
 import type { RemotePlaylist } from '$lib/media/remote';
 import { SegmentCache } from '$lib/media/segment-cache';
 import { withoutEditList, type Source } from '$lib/media/source';
@@ -263,10 +265,11 @@ async function readStream(stream: Stream): Promise<{ probe: ProbeResult; plan: P
 	let variant: Variant | null = null;
 	let picture: MediaPlaylist;
 	let sound: MediaPlaylist | null = null;
+	let rendition: Rendition | null = null;
 	if (top.kind === 'master') {
 		variant = chooseVariant(top, playableVariant);
 		if (!variant) throw broken('This stream lists no renderings of the film to choose from.');
-		const rendition = audioFor(top, variant);
+		rendition = audioFor(top, variant);
 		[picture, sound] = await Promise.all([
 			mediaAt(stream, variant.url),
 			rendition?.url ? mediaAt(stream, rendition.url) : null
@@ -333,6 +336,17 @@ async function readStream(stream: Stream): Promise<{ probe: ProbeResult; plan: P
 	if (audio) {
 		const index = indexOf('audio', audio);
 		audioInfo = { ...audio.info, durationSec: index.durationSec, bitrate: audioRate };
+		// The playlist names its soundtrack; an init segment rarely does.
+		if (rendition) {
+			const language = rendition.language
+				? normalizeLanguage(rendition.language)
+				: audioInfo.language;
+			audioInfo = {
+				...audioInfo,
+				language,
+				title: trackTitle(rendition.name, language) ?? audioInfo.title
+			};
+		}
 	}
 
 	let videoInfo: VideoTrackInfo | null = null;
@@ -355,7 +369,7 @@ async function readStream(stream: Stream): Promise<{ probe: ProbeResult; plan: P
 
 	const probe = await judgeTracks({
 		video: videoInfo,
-		audio: audioInfo,
+		audio: audioInfo ? [audioInfo] : [],
 		durationSec,
 		brands: mainInit.brands
 	});
@@ -383,15 +397,21 @@ function streamSource(stream: Stream, probe: ProbeResult, plan: Plan): Source {
 		return t;
 	};
 
-	const getInit = async (track: Track): Promise<Uint8Array> => {
+	/** One soundtrack for now: the rendition `audioFor` picked is rep 0 of the audio. */
+	const trackAt = (repId: number, track: Track) => {
+		if (repId !== NATIVE_REP) throw new Error(`hls: the stream has no ${track} rep ${repId}`);
+		return trackFor(track);
+	};
+
+	const getInit = async (repId: number, track: Track): Promise<Uint8Array> => {
 		if (closed) throw new Error('hls: closed');
-		return trackFor(track).init;
+		return trackAt(repId, track).init;
 	};
 
 	return {
 		probe,
 		videoIndex: tracks.video?.index ?? null,
-		audioIndex: tracks.audio?.index ?? null,
+		audioIndexes: tracks.audio ? [tracks.audio.index] : [],
 		durationSec: probe.durationSec,
 		// A stream's pieces each begin on a keyframe, so there is never a GOP
 		// ahead of the start to keep (source.ts `leadIn`).
@@ -399,11 +419,11 @@ function streamSource(stream: Stream, probe: ProbeResult, plan: Plan): Source {
 
 		getInit,
 
-		getSegment(track: Track, segIdx: number): Promise<Uint8Array> {
+		getSegment(repId: number, track: Track, segIdx: number): Promise<Uint8Array> {
 			if (closed) return Promise.reject(new Error('hls: closed'));
-			if (segIdx === INIT_SEGMENT) return getInit(track);
+			if (segIdx === INIT_SEGMENT) return getInit(repId, track);
 
-			const key = segKey(NATIVE_REP, track, segIdx);
+			const key = segKey(repId, track, segIdx);
 			const hit = cache.get(key);
 			if (hit) return Promise.resolve(hit);
 			const pending = inflight.get(key);
@@ -411,7 +431,7 @@ function streamSource(stream: Stream, probe: ProbeResult, plan: Plan): Source {
 
 			let piece: Segment | undefined;
 			try {
-				piece = trackFor(track).segments[segIdx];
+				piece = trackAt(repId, track).segments[segIdx];
 			} catch (err) {
 				return Promise.reject(err);
 			}

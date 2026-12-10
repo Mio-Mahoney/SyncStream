@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hlsFeed, streamIndex, type Stream, type Timing } from '$lib/media/hls-source';
@@ -92,6 +92,17 @@ describe('streamIndex', () => {
 });
 
 describe('a stream read as rep 0', () => {
+	// Bun has no MediaSource, and without one every film is refused before its
+	// tracks are judged. One that plays everything lets the probe accept the
+	// stream, which is the path these tests are about.
+	const g = globalThis as { MediaSource?: unknown };
+	beforeAll(() => {
+		g.MediaSource = { isTypeSupported: () => true };
+	});
+	afterAll(() => {
+		delete g.MediaSource;
+	});
+
 	test('the rendering and soundtrack are chosen, and described from what they hold', async () => {
 		const { stream: s, got } = stream('film/master.m3u8');
 		const feed = hlsFeed(s, 'film');
@@ -110,10 +121,15 @@ describe('a stream read as rep 0', () => {
 		expect(probe.video).toMatchObject({ codec: 'avc1.64001f', width: 1280, height: 720, fps: 30 });
 		expect(probe.video?.maxRapGapSec).toBe(2);
 		expect(probe.video?.description?.byteLength).toBeGreaterThan(0);
-		expect(probe.audio).toMatchObject({ codec: 'mp4a.40.2', sampleRate: 48000, channels: 1 });
-		expect(probe.audio?.bitrate).toBeGreaterThan(30_000);
+		expect(probe.soundtracks).toHaveLength(1);
+		expect(probe.soundtracks[0].info).toMatchObject({
+			codec: 'mp4a.40.2',
+			sampleRate: 48000,
+			channels: 1
+		});
+		expect(probe.soundtracks[0].info.bitrate).toBeGreaterThan(30_000);
 		// The master's average for the rendering, less the soundtrack it includes.
-		expect(probe.video?.bitrate).toBe(355266 - (probe.audio?.bitrate ?? 0));
+		expect(probe.video?.bitrate).toBe(355266 - probe.soundtracks[0].info.bitrate);
 		expect(probe.durationSec).toBeGreaterThan(59.9);
 		expect(probe.durationSec).toBeLessThanOrEqual(60);
 	});
@@ -124,7 +140,7 @@ describe('a stream read as rep 0', () => {
 		const source = await feed.open(await feed.probe());
 
 		const video = source.videoIndex;
-		const audio = source.audioIndex;
+		const audio = source.audioIndexes[0];
 		expect(video?.segments).toHaveLength(30);
 		expect(video?.segments[3]).toEqual({ index: 3, time: 6 * 15360, duration: 2 * 15360 });
 		// ffmpeg ends the soundtrack on a piece of its own, a frame long.
@@ -138,28 +154,28 @@ describe('a stream read as rep 0', () => {
 
 		// The first piece was read to probe the stream, and is not read again.
 		const before = got.length;
-		const first = await source.getSegment('video', 0);
+		const first = await source.getSegment(0, 'video', 0);
 		expect(got.length).toBe(before);
 		expect(first).toEqual(new Uint8Array(readFileSync(join(FIXTURES, 'film/720p/seg0.m4s'))));
 
 		const [a, b] = await Promise.all([
-			source.getSegment('video', 4),
-			source.getSegment('video', 4)
+			source.getSegment(0, 'video', 4),
+			source.getSegment(0, 'video', 4)
 		]);
 		expect(a).toBe(b);
 		expect(got.filter((g) => g.path === 'film/720p/seg4.m4s')).toHaveLength(1);
 		expect(a).toEqual(new Uint8Array(readFileSync(join(FIXTURES, 'film/720p/seg4.m4s'))));
 
-		await expect(source.getSegment('video', 30)).rejects.toThrow('out of range');
+		await expect(source.getSegment(0, 'video', 30)).rejects.toThrow('out of range');
 		source.close();
-		await expect(source.getSegment('video', 1)).rejects.toThrow('closed');
+		await expect(source.getSegment(0, 'video', 1)).rejects.toThrow('closed');
 	});
 
 	test('the init segment is served without its edit list', async () => {
 		const { stream: s } = stream('film/master.m3u8');
 		const feed = hlsFeed(s, 'film');
 		const source = await feed.open(await feed.probe());
-		const init = await source.getInit('video');
+		const init = await source.getInit(0, 'video');
 		const original = new Uint8Array(readFileSync(join(FIXTURES, 'film/720p/init_0.mp4')));
 		const text = (b: Uint8Array) => new TextDecoder('latin1').decode(b);
 		expect(text(original)).toContain('edts');
@@ -172,15 +188,15 @@ describe('a stream read as rep 0', () => {
 		const feed = hlsFeed(s, 'ranged');
 		const probe = await feed.probe();
 		expect(probe.video).toMatchObject({ width: 640, height: 360 });
-		expect(probe.audio).toBeNull();
+		expect(probe.soundtracks).toEqual([]);
 		expect(got).toEqual([
 			{ path: 'ranged/index.m4s', range: { start: 0, end: 826 } },
 			{ path: 'ranged/index.m4s', range: { start: 826, end: 59631 } }
 		]);
 
 		const source = await feed.open(probe);
-		expect(source.audioIndex).toBeNull();
-		const piece = await source.getSegment('video', 2);
+		expect(source.audioIndexes).toEqual([]);
+		const piece = await source.getSegment(0, 'video', 2);
 		expect(got.at(-1)?.range).toEqual({ start: 135000, end: 206747 });
 		expect(piece.byteLength).toBe(71747);
 	});

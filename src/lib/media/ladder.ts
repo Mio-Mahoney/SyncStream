@@ -36,8 +36,8 @@ import type {
  * handle, no second parse of the user's file.
  */
 export type LadderSource = {
-	getInit(track: Track): Promise<Uint8Array>;
-	getSegment(track: Track, segIdx: number): Promise<Uint8Array>;
+	getInit(repId: number, track: Track): Promise<Uint8Array>;
+	getSegment(repId: number, track: Track, segIdx: number): Promise<Uint8Array>;
 };
 
 export type Ladder = {
@@ -121,9 +121,10 @@ type Job = {
 
 export function createLadder(source: LadderSource, probe: ProbeResult, lastSegIdx: number): Ladder {
 	const video = probe.video;
-	const audio = probe.audio;
 	const videoTranscode = probe.videoAction === 'transcode';
-	const audioTranscode = probe.audioAction === 'transcode';
+	/** Audio rep N is soundtrack N. Only the ones the browser cannot play are encoded. */
+	const soundtracks = probe.soundtracks;
+	const audioTranscode = (repId: number): boolean => soundtracks[repId]?.action === 'transcode';
 
 	/**
 	 * Where pre-generation stops: the last segment the source has. The source
@@ -140,7 +141,7 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 	const cache = new Map<string, Uint8Array>();
 	let cacheBytes = 0;
 	const inits = new Map<string, Uint8Array>();
-	const sourceInits = new Map<Track, Promise<Uint8Array>>();
+	const sourceInits = new Map<string, Promise<Uint8Array>>();
 
 	const queue: Job[] = [];
 	const pending = new Map<string, Job>();
@@ -150,8 +151,9 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 
 	const configs = new Map<number, VideoEncoderConfig>();
 	let videoDecoderConfig: VideoDecoderConfig | null = null;
-	let audioEncoderConfig: AudioEncoderConfig | null = null;
-	let audioDecoderConfig: AudioDecoderConfig | null = null;
+	/** Per soundtrack that needs converting, once this browser has said it can. */
+	const audioDecoderConfigs = new Map<number, AudioDecoderConfig>();
+	const audioEncoderConfigs = new Map<number, AudioEncoderConfig>();
 
 	let rungs: number[] = [NATIVE_REP];
 	const listeners = new Set<(rungs: number[]) => void>();
@@ -188,7 +190,10 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 			}
 		}
 
-		if (audio && audioTranscode && typeof AudioEncoder !== 'undefined') {
+		if (typeof AudioEncoder === 'undefined') return;
+		for (const [repId, soundtrack] of soundtracks.entries()) {
+			if (soundtrack.action !== 'transcode') continue;
+			const audio = soundtrack.info;
 			const dec: AudioDecoderConfig = {
 				codec: audio.codec,
 				description: audio.description,
@@ -196,10 +201,10 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 				sampleRate: audio.sampleRate
 			};
 			const decSupport = await AudioDecoder.isConfigSupported(dec).catch(() => null);
-			if (decSupport?.supported) {
-				audioDecoderConfig = decSupport.config ?? dec;
-				audioEncoderConfig = await resolveAudioConfig(audio);
-			}
+			if (!decSupport?.supported) continue;
+			audioDecoderConfigs.set(repId, decSupport.config ?? dec);
+			const enc = await resolveAudioConfig(audio);
+			if (enc) audioEncoderConfigs.set(repId, enc);
 		}
 	}
 
@@ -212,7 +217,9 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		if (videoTranscode && configs.has(NATIVE_REP)) {
 			await request(NATIVE_REP, 'video', focus, PRIORITY_WARM).catch(() => null);
 		}
-		if (audioTranscode && audioEncoderConfig) {
+		// The default soundtrack only: it is the one every player starts on. The
+		// others are a choice somebody may never make, and encode when they do.
+		if (audioTranscode(NATIVE_REP) && audioEncoderConfigs.has(NATIVE_REP)) {
 			await request(NATIVE_REP, 'audio', focus, PRIORITY_WARM).catch(() => null);
 		}
 
@@ -346,8 +353,8 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		}
 	}
 
-	function release(rep: number, track: Track, segIdx: number): void {
-		const job = pending.get(segKey(repOf(rep, track), track, segIdx));
+	function release(repId: number, track: Track, segIdx: number): void {
+		const job = pending.get(segKey(repId, track, segIdx));
 		if (!job || job.running) return;
 		job.waiters = Math.max(0, job.waiters - 1);
 		if (job.waiters > 0 || job.speculative) return;
@@ -374,14 +381,16 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 	}
 
 	async function encode(job: Job, slot: Slot): Promise<Uint8Array> {
-		const spec = job.track === 'video' ? videoSpec(job.repId) : audioSpec();
-		const init = await sourceInit(job.track);
-		const seg = await source.getSegment(job.track, job.segIdx);
+		const spec = job.track === 'video' ? videoSpec(job.repId) : audioSpec(job.repId);
+		// Every video rung is encoded from rep 0's picture; a soundtrack from itself.
+		const from = job.track === 'video' ? NATIVE_REP : job.repId;
+		const init = await sourceInit(from, job.track);
+		const seg = await source.getSegment(from, job.track, job.segIdx);
 		// The last AAC frame of an audio segment straddles rep 0's boundary; see
 		// the grid argument in encode.worker.ts. Absent at EOF, which is fine.
 		const next =
 			job.track === 'audio'
-				? await source.getSegment('audio', job.segIdx + 1).catch(() => undefined)
+				? await source.getSegment(from, 'audio', job.segIdx + 1).catch(() => undefined)
 				: undefined;
 
 		// close() can only settle a job the worker already holds. One still reading
@@ -409,11 +418,12 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		return res.seg;
 	}
 
-	function sourceInit(track: Track): Promise<Uint8Array> {
-		let p = sourceInits.get(track);
+	function sourceInit(repId: number, track: Track): Promise<Uint8Array> {
+		const key = initKey(repId, track);
+		let p = sourceInits.get(key);
 		if (!p) {
-			p = source.getInit(track);
-			sourceInits.set(track, p);
+			p = source.getInit(repId, track);
+			sourceInits.set(key, p);
 		}
 		return p;
 	}
@@ -482,16 +492,17 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		return { kind: 'video', encoder, decoder: videoDecoderConfig };
 	}
 
-	function audioSpec(): AudioJobSpec {
-		if (!audioEncoderConfig || !audioDecoderConfig) {
-			throw new Error(audioUnavailableReason());
-		}
-		return { kind: 'audio', encoder: audioEncoderConfig, decoder: audioDecoderConfig };
+	function audioSpec(repId: number): AudioJobSpec {
+		const encoder = audioEncoderConfigs.get(repId);
+		const decoder = audioDecoderConfigs.get(repId);
+		if (!encoder || !decoder) throw new Error(audioUnavailableReason(repId));
+		return { kind: 'audio', encoder, decoder };
 	}
 
-	function audioUnavailableReason(): string {
-		if (!audio) return 'this file has no audio track';
-		if (!audioDecoderConfig) {
+	function audioUnavailableReason(repId: number): string {
+		const audio = soundtracks[repId]?.info;
+		if (!audio) return `this file has no soundtrack ${repId}`;
+		if (!audioDecoderConfigs.has(repId)) {
 			return `audio is ${audio.codec}, which this browser cannot decode`;
 		}
 		return `audio is ${audio.codec}, which browsers cannot play, and this device cannot encode AAC to replace it`;
@@ -500,23 +511,23 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 	/* ------------------------------------------------------------- serving --- */
 
 	function isEncoded(repId: number, track: Track): boolean {
-		if (track === 'audio') return audioTranscode;
+		if (track === 'audio') return audioTranscode(repId);
 		if (repId !== NATIVE_REP) return true;
 		return videoTranscode;
 	}
 
 	async function getSegment(repId: number, track: Track, segIdx: number): Promise<Uint8Array> {
 		if (track === 'audio') {
-			if (!audio || probe.audioAction === 'none') throw new Error('this file has no audio track');
-			if (!audioTranscode) return source.getSegment('audio', segIdx);
+			if (!soundtracks[repId]) throw new Error(`this file has no soundtrack ${repId}`);
+			if (!audioTranscode(repId)) return source.getSegment(repId, 'audio', segIdx);
 			await readyPromise;
-			if (!audioEncoderConfig) throw new Error(audioUnavailableReason());
-			return request(NATIVE_REP, 'audio', segIdx, PRIORITY_DEMAND);
+			if (!audioEncoderConfigs.has(repId)) throw new Error(audioUnavailableReason(repId));
+			return request(repId, 'audio', segIdx, PRIORITY_DEMAND);
 		}
 
 		if (!video || probe.videoAction === 'none') throw new Error('this file has no video track');
 		if (repId === NATIVE_REP && !videoTranscode) {
-			return source.getSegment('video', segIdx);
+			return source.getSegment(NATIVE_REP, 'video', segIdx);
 		}
 		await readyPromise;
 		if (!configs.has(repId)) {
@@ -530,9 +541,11 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		return request(repId, 'video', segIdx, PRIORITY_DEMAND);
 	}
 
-	async function getInit(rep: number, track: Track): Promise<Uint8Array> {
-		const repId = repOf(rep, track);
-		if (!isEncoded(repId, track)) return sourceInit(track);
+	async function getInit(repId: number, track: Track): Promise<Uint8Array> {
+		if (track === 'audio' && !soundtracks[repId]) {
+			throw new Error(`this file has no soundtrack ${repId}`);
+		}
+		if (!isEncoded(repId, track)) return sourceInit(track === 'video' ? NATIVE_REP : repId, track);
 		await readyPromise;
 		const key = initKey(repId, track);
 		const have = inits.get(key);
@@ -545,9 +558,8 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		return init;
 	}
 
-	function note(rep: number, track: Track, segIdx: number): void {
+	function note(repId: number, track: Track, segIdx: number): void {
 		if (closed) return;
-		const repId = repOf(rep, track);
 		if (track === 'video') focus = segIdx;
 		if (!isEncoded(repId, track)) return;
 		// A hint can arrive before the encoder configs are resolved, and a rung that
@@ -559,7 +571,7 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 			() => {
 				if (closed) return;
 				if (track === 'video' && !configs.has(repId)) return;
-				if (track === 'audio' && !audioEncoderConfig) return;
+				if (track === 'audio' && !audioEncoderConfigs.has(repId)) return;
 				for (let i = 0; i < LOOKAHEAD_SEGMENTS; i++) {
 					const idx = segIdx + i;
 					if (idx > maxSegIdx) break;
@@ -574,10 +586,11 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 
 	function representation(repId: number, track: Track): RepresentationInfo | null {
 		if (track === 'audio') {
-			if (!audio || probe.audioAction === 'none') return null;
-			if (!audioTranscode) {
+			const audio = soundtracks[repId]?.info;
+			if (!audio) return null;
+			if (!audioTranscode(repId)) {
 				return {
-					repId: NATIVE_REP,
+					repId,
 					track: 'audio',
 					codec: audio.codec,
 					mimeType: 'audio/mp4',
@@ -586,15 +599,16 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 					audioSampleRate: audio.sampleRate
 				};
 			}
-			if (!audioEncoderConfig) return null;
+			const enc = audioEncoderConfigs.get(repId);
+			if (!enc) return null;
 			return {
-				repId: NATIVE_REP,
+				repId,
 				track: 'audio',
 				codec: 'mp4a.40.2',
 				mimeType: 'audio/mp4',
-				bandwidth: audioEncoderConfig.bitrate ?? 128_000,
-				audioChannels: audioEncoderConfig.numberOfChannels,
-				audioSampleRate: audioEncoderConfig.sampleRate
+				bandwidth: enc.bitrate ?? 128_000,
+				audioChannels: enc.numberOfChannels,
+				audioSampleRate: enc.sampleRate
 			};
 		}
 
@@ -784,16 +798,6 @@ function workerBudget(): number {
 
 function initKey(repId: number, track: Track): string {
 	return `${repId}/${track}`;
-}
-
-/**
- * PLAN.md 4.4: there is one audio representation and video rung selection never
- * affects it. A caller asking for rep 2's audio gets rep 0's, because that is
- * the only audio there is -- rather than a second encode of identical bytes
- * under a different key.
- */
-function repOf(repId: number, track: Track): number {
-	return track === 'audio' ? NATIVE_REP : repId;
 }
 
 function asError(err: unknown): Error {
