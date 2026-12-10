@@ -33,9 +33,7 @@ const alpha = (name, a) => token(name).replace(')', ` / ${a})`);
 // The face the app self-hosts, embedded so the page needs no network.
 const require = createRequire(import.meta.url);
 const font = readFileSync(
-	require.resolve(
-		'@fontsource-variable/schibsted-grotesk/files/schibsted-grotesk-latin-wght-normal.woff2'
-	)
+	require.resolve('@fontsource-variable/schibsted-grotesk/files/schibsted-grotesk-latin-wght-normal.woff2')
 ).toString('base64');
 
 const html = `<!doctype html>
