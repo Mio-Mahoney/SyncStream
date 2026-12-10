@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { landedSeek, openGuest, openRoom, snapshot, until, videoTime } from './helpers';
+import { landedSeek, openGuest, openRoom, snapshot, until } from './helpers';
 import { playing, putOnLink, startLinkServer, type LinkServer } from './link-server';
 
 /**
@@ -86,12 +86,7 @@ test("a seek lands where the stream's own grid says it should, for the guest too
 
 	// The playlist's pieces are two seconds, not the origin's four, so 13s is in
 	// piece 6 of 30.
-	await landedSeek(guest, 13);
-	await until(
-		() => videoTime(page),
-		(t) => Math.abs(t - 13) < 2,
-		{ what: 'the host to be at the moment the guest sought to', timeout: 30_000 }
-	);
+	await landedSeek(page, 13, { on: guest });
 	expect(paths('open')).toContain('film/720p/seg6.m4s');
 
 	await page.getByTestId('play').click();
