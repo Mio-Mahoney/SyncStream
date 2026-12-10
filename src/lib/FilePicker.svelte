@@ -143,7 +143,7 @@
 		data-testid="drop-overlay"
 	>
 		<p
-			class="rounded-2xl border-2 border-dashed border-amber px-12 py-10 text-3xl font-semibold tracking-tight text-amber"
+			class="rounded-2xl border-2 border-dashed border-accent px-12 py-10 text-3xl font-semibold tracking-tight text-accent"
 		>
 			Drop it to play it here
 		</p>
@@ -160,12 +160,12 @@
 
 	<!-- No drag-over state: the overlay covers this while a file is over the page. -->
 	<label
-		class="group flex w-full cursor-pointer flex-col items-center justify-center rounded-xl border text-center transition-colors duration-150 focus-within:border-amber {size ===
+		class="group flex w-full cursor-pointer flex-col items-center justify-center rounded-xl border text-center transition-colors duration-150 focus-within:border-accent {size ===
 		'screen'
 			? 'aspect-video max-h-[calc(100dvh-13rem)] min-h-64 px-8 py-12'
 			: 'px-4 py-6'} {busy
 			? 'cursor-progress border-line bg-panel'
-			: 'border-dashed border-ink/25 bg-panel/60 hover:border-amber/60 hover:bg-panel'}"
+			: 'border-dashed border-ink/25 bg-panel/60 hover:border-accent/60 hover:bg-panel'}"
 		data-testid="file-picker"
 	>
 		<input
@@ -186,7 +186,7 @@
 			<span
 				class="grid place-items-center {size === 'screen'
 					? 'mb-5 h-14 w-14'
-					: 'mb-3 h-10 w-10'} rounded-full bg-amber/15 text-amber transition-colors duration-150 group-hover:bg-amber/25"
+					: 'mb-3 h-10 w-10'} rounded-full bg-accent/15 text-accent transition-colors duration-150 group-hover:bg-accent/25"
 			>
 				<svg
 					class="h-6 w-6"
@@ -207,7 +207,7 @@
 			>
 			<span class="mt-2 text-sm text-mute"
 				>Drop it anywhere on this page, or <span
-					class="font-medium text-ink underline decoration-amber/60 underline-offset-4"
+					class="font-medium text-ink underline decoration-accent/60 underline-offset-4"
 					>browse your files</span
 				>.</span
 			>
@@ -251,7 +251,7 @@
 		height: 2rem;
 		border-radius: 9999px;
 		border: 3px solid rgb(var(--line));
-		border-top-color: rgb(var(--amber));
+		border-top-color: rgb(var(--accent));
 		animation: spin 0.8s linear infinite;
 	}
 

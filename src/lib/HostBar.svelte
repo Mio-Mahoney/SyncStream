@@ -112,12 +112,12 @@
 			background-color 150ms;
 	}
 	.switch:checked {
-		background: rgb(var(--amber));
+		background: rgb(var(--accent));
 		box-shadow: none;
 	}
 	.switch:checked::after {
 		transform: translateX(1rem);
-		background: rgb(var(--amber-ink));
+		background: rgb(var(--accent-ink));
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.switch,

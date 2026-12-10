@@ -1,31 +1,31 @@
-@import '@fontsource-variable/schibsted-grotesk';
+@import '@fontsource-variable/manrope';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 /*
- * House lights: a darkened auditorium. Warm near-black so the film is the
- * brightest thing in the room, velvet for the shell, and amber - the colour of
- * the lights that come up when the film stops - for every action and for
+ * Drive-in: a car park at night. Navy so the film is the brightest thing on
+ * screen, a deeper band for the shell, and accent - the sodium orange of the
+ * lot lamps that come on when the film stops - for every action and for
  * progress. Channels, not hex, so Tailwind's opacity modifiers work.
  */
 :root {
-	--ground: 23 17 15;
-	--rail: 28 21 19;
-	--panel: 36 27 24;
-	--raised: 48 37 33;
-	--line: 64 49 44;
-	--ink: 243 231 218;
-	--mute: 186 167 153;
-	--faint: 150 132 119;
-	--velvet: 94 29 38;
-	--velvet-hi: 118 38 49;
-	--amber: 240 180 76;
-	--amber-hi: 247 199 110;
-	--amber-ink: 36 22 5;
-	--danger: 244 141 122;
-	--danger-surface: 58 26 23;
-	--danger-line: 122 46 40;
+	--ground: 11 17 30;
+	--rail: 15 23 39;
+	--panel: 21 32 55;
+	--raised: 29 43 71;
+	--line: 40 58 93;
+	--ink: 233 239 252;
+	--mute: 162 178 209;
+	--faint: 131 148 182;
+	--band: 28 44 79;
+	--band-hi: 37 57 106;
+	--accent: 255 138 61;
+	--accent-hi: 255 162 98;
+	--accent-ink: 26 11 1;
+	--danger: 255 143 128;
+	--danger-surface: 58 24 32;
+	--danger-line: 122 47 58;
 
 	color-scheme: dark;
 }
@@ -33,22 +33,21 @@
 @layer base {
 	html {
 		@apply bg-ground text-ink antialiased;
-		font-feature-settings: 'ss01';
 	}
 
 	::selection {
-		background: rgb(var(--amber) / 0.35);
+		background: rgb(var(--accent) / 0.35);
 		color: rgb(var(--ink));
 	}
 
 	:focus-visible {
-		outline: 2px solid rgb(var(--amber));
+		outline: 2px solid rgb(var(--accent));
 		outline-offset: 2px;
 	}
 
 	input,
 	textarea {
-		caret-color: rgb(var(--amber));
+		caret-color: rgb(var(--accent));
 	}
 
 	input::placeholder {
@@ -70,7 +69,7 @@
 		@apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40;
 	}
 	.btn-primary {
-		@apply bg-amber text-amber-ink hover:bg-amber-hi active:bg-amber;
+		@apply bg-accent text-accent-ink hover:bg-accent-hi active:bg-accent;
 	}
 	.btn-secondary {
 		@apply border border-ink/25 text-ink hover:border-ink/45 hover:bg-ink/5 active:bg-ink/10;
@@ -79,7 +78,7 @@
 		@apply px-2 py-1 font-medium text-mute underline decoration-ink/25 underline-offset-4 hover:text-ink hover:decoration-ink/60;
 	}
 	.field {
-		@apply w-full rounded-lg border border-line bg-ground px-3 py-2 text-ink transition-colors duration-150 focus:border-amber focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/30;
+		@apply w-full rounded-lg border border-line bg-ground px-3 py-2 text-ink transition-colors duration-150 focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30;
 	}
 	.label {
 		@apply text-xs font-semibold text-mute;
@@ -87,13 +86,13 @@
 }
 
 /*
- * The house lights coming up over a stopped film: the picture dims and warms
+ * The lot lights coming up over a stopped film: the picture dims and warms
  * from above, and fades in rather than snapping. Shared by every notice that
  * says why the film stopped.
  */
 .lights-up {
 	background:
-		radial-gradient(ellipse 90% 75% at 50% -5%, rgb(var(--amber) / 0.38), transparent 72%),
+		radial-gradient(ellipse 90% 75% at 50% -5%, rgb(var(--accent) / 0.38), transparent 72%),
 		rgb(var(--ground) / 0.6);
 	animation: lights-up 500ms cubic-bezier(0.16, 1, 0.3, 1);
 }

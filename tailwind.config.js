@@ -13,7 +13,7 @@ export default {
 	theme: {
 		extend: {
 			fontFamily: {
-				sans: ['"Schibsted Grotesk Variable"', ...defaultTheme.fontFamily.sans],
+				sans: ['"Manrope Variable"', ...defaultTheme.fontFamily.sans],
 				mono: defaultTheme.fontFamily.mono
 			},
 			colors: {
@@ -25,14 +25,14 @@ export default {
 				ink: token('ink'),
 				mute: token('mute'),
 				faint: token('faint'),
-				velvet: {
-					DEFAULT: token('velvet'),
-					hi: token('velvet-hi')
+				band: {
+					DEFAULT: token('band'),
+					hi: token('band-hi')
 				},
-				amber: {
-					DEFAULT: token('amber'),
-					hi: token('amber-hi'),
-					ink: token('amber-ink')
+				accent: {
+					DEFAULT: token('accent'),
+					hi: token('accent-hi'),
+					ink: token('accent-ink')
 				},
 				danger: {
 					DEFAULT: token('danger'),

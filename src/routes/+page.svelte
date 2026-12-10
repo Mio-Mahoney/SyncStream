@@ -119,13 +119,13 @@
 </main>
 
 <style>
-	/* The house lights are down and the screen is the one lit thing in the room. */
+	/* Night at the drive-in: the screen is the one lit thing on the lot. */
 	.screen {
 		background:
-			radial-gradient(ellipse 70% 80% at 50% 0%, rgb(var(--amber) / 0.1), transparent 70%),
+			radial-gradient(ellipse 70% 80% at 50% 0%, rgb(var(--accent) / 0.1), transparent 70%),
 			rgb(var(--panel));
 		box-shadow:
-			0 40px 80px -40px rgb(var(--amber) / 0.18),
+			0 40px 80px -40px rgb(var(--accent) / 0.18),
 			0 24px 60px -24px rgb(0 0 0 / 0.8);
 	}
 </style>

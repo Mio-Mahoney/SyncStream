@@ -24,7 +24,7 @@
 	class="lights-up pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4"
 >
 	<div
-		class="flex max-h-full items-start gap-3 overflow-y-auto rounded-xl border border-amber/35 bg-panel/95 px-5 py-4 text-ink shadow-[0_16px_48px_-12px_rgb(0_0_0/0.7)]"
+		class="flex max-h-full items-start gap-3 overflow-y-auto rounded-xl border border-accent/35 bg-panel/95 px-5 py-4 text-ink shadow-[0_16px_48px_-12px_rgb(0_0_0/0.7)]"
 		role="status"
 		data-testid="waiting"
 		data-you={you}
@@ -33,7 +33,7 @@
 		{#if started}
 			<!-- A pause glyph, not a spinner: the room is stopped, not working. -->
 			<svg
-				class="mt-1 h-4 w-4 shrink-0 text-amber"
+				class="mt-1 h-4 w-4 shrink-0 text-accent"
 				viewBox="0 0 16 16"
 				fill="currentColor"
 				aria-hidden="true"
@@ -43,7 +43,7 @@
 			</svg>
 		{:else}
 			<div
-				class="mt-0.5 h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-line border-t-amber"
+				class="mt-0.5 h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-line border-t-accent"
 				aria-hidden="true"
 			></div>
 		{/if}

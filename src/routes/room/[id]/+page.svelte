@@ -450,7 +450,7 @@
 	}
 
 	/**
-	 * House lights. While the film runs and nothing needs explaining, the room's
+	 * The lot lights. While the film runs and nothing needs explaining, the room's
 	 * chrome dims so the picture is the brightest thing on screen; the moment it
 	 * stops for any reason, or the host opens the picker, the lights come back up.
 	 * Hovering or tabbing into the chrome brings it up too (see the style block),
@@ -508,7 +508,7 @@
 	data-lights={lightsDown ? 'down' : 'up'}
 	data-stopped={ready && !playing}
 >
-	<header class="chrome flex h-14 shrink-0 items-center gap-4 bg-velvet px-4 sm:px-6">
+	<header class="chrome flex h-14 shrink-0 items-center gap-4 bg-band px-4 sm:px-6">
 		<span class="text-lg font-extrabold tracking-tight">SyncStream</span>
 		<!-- Only once the code names a room: a host's code is a guess until the announce clears. -->
 		{#if codeNamesARoom}
@@ -711,7 +711,7 @@
 	}
 
 	/**
-	 * House lights down: the chrome steps back while the film plays. It comes
+	 * Lights down: the chrome steps back while the film plays. It comes
 	 * straight back under the pointer or the keyboard, so it is dimmed, never
 	 * hidden, and nothing in it ever needs a second gesture to reach.
 	 */
@@ -722,17 +722,17 @@
 			box-shadow 600ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 	.room[data-lights='down'] .chrome:not(:hover):not(:focus-within) {
-		/* Value, not opacity or saturation: the band stays velvet and the rail's
+		/* Value, not opacity or saturation: the band stays band and the rail's
 		   text stays above 4.5:1, it is only the room that got darker. */
 		filter: brightness(0.75);
 	}
 	/* And up again when the film stops: the band brightens with the picture. */
 	.room[data-stopped='true'] .rail {
-		background-image: linear-gradient(rgb(var(--amber) / 0.08), transparent 16rem);
+		background-image: linear-gradient(rgb(var(--accent) / 0.08), transparent 16rem);
 	}
 	.room[data-stopped='true'] header.chrome {
-		background-color: rgb(var(--velvet-hi));
-		box-shadow: 0 8px 32px -8px rgb(var(--amber) / 0.25);
+		background-color: rgb(var(--band-hi));
+		box-shadow: 0 8px 32px -8px rgb(var(--accent) / 0.25);
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.chrome {

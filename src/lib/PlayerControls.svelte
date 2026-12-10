@@ -301,7 +301,7 @@
 >
 	<button
 		onclick={onToggle}
-		class="order-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber text-amber-ink transition-colors duration-150 hover:bg-amber-hi sm:order-1"
+		class="order-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink transition-colors duration-150 hover:bg-accent-hi sm:order-1"
 		title={playing ? 'Pause (space)' : 'Play (space)'}
 		aria-label={playing ? 'Pause' : 'Play'}
 		data-testid="play"
@@ -408,7 +408,7 @@
 								data-active={s.active}
 							>
 								<svg
-									class="h-3.5 w-3.5 shrink-0 text-amber {s.active ? '' : 'invisible'}"
+									class="h-3.5 w-3.5 shrink-0 text-accent {s.active ? '' : 'invisible'}"
 									viewBox="0 0 16 16"
 									fill="none"
 									stroke="currentColor"
@@ -504,7 +504,7 @@
 		appearance: none;
 		background: linear-gradient(
 			to right,
-			rgb(var(--amber)) var(--progress, 0%),
+			rgb(var(--accent)) var(--progress, 0%),
 			rgb(var(--ink) / 0.18) var(--progress, 0%)
 		);
 		border-radius: 9999px;
@@ -512,7 +512,7 @@
 	}
 
 	.seek:focus-visible {
-		outline: 2px solid rgb(var(--amber));
+		outline: 2px solid rgb(var(--accent));
 		outline-offset: 4px;
 	}
 

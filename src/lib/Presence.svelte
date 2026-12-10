@@ -27,7 +27,7 @@
 	 * same person wears the same colour on every screen of every guest. Purely
 	 * decorative; the sentence below is what says who is here.
 	 */
-	const SWATCHES = ['#f0b44c', '#e58b7a', '#9cc3a8', '#a9b4e8', '#d9a0c0', '#d8c39a'];
+	const SWATCHES = ['#ffa262', '#f4c86a', '#7fd1c7', '#9db4ff', '#e59ad3', '#c6d97a'];
 	function swatch(n: string): string {
 		let h = 0;
 		for (const ch of n) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
@@ -45,7 +45,7 @@
 		{#each people as person, i (i)}
 			<li class="flex min-w-0 items-center gap-2.5 text-sm text-ink">
 				<span
-					class="grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] font-bold text-amber-ink"
+					class="grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] font-bold text-accent-ink"
 					style="background: {swatch(person.name)}"
 					aria-hidden="true"
 				>

@@ -68,7 +68,7 @@
 	{#if phase === 'searching' || phase === 'found' || phase === 'rejected' || phase === 'opening' || phase === 'hostless'}
 		<!-- `rejected` is a wait too: it resolves on its own when the host picks again. -->
 		<div
-			class="mx-auto mb-6 h-8 w-8 animate-spin rounded-full border-[3px] border-line border-t-amber motion-reduce:[animation-duration:2.4s]"
+			class="mx-auto mb-6 h-8 w-8 animate-spin rounded-full border-[3px] border-line border-t-accent motion-reduce:[animation-duration:2.4s]"
 			role="status"
 			aria-label="Loading"
 		></div>

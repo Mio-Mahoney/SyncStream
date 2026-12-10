@@ -11,11 +11,11 @@ import { PROMISE, TAGLINE } from '../src/lib/copy.ts';
 
 const WIDTH = 1200;
 const HEIGHT = 630;
-const FAMILY = 'Schibsted Grotesk Variable';
+const FAMILY = 'Manrope Variable';
 
 const out = fileURLToPath(new URL('../static/og.png', import.meta.url));
 
-// The House lights tokens, as `R G B` channels, from the app's own :root.
+// The Drive-in tokens, as `R G B` channels, from the app's own :root.
 const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
 const token = (name) => {
 	const value = new RegExp(`--${name}:\\s*([\\d\\s]+);`).exec(css)?.[1];
@@ -27,7 +27,7 @@ const alpha = (name, a) => token(name).replace(')', ` / ${a})`);
 // The face the app self-hosts, embedded so the page needs no network.
 const require = createRequire(import.meta.url);
 const font = readFileSync(
-	require.resolve('@fontsource-variable/schibsted-grotesk/files/schibsted-grotesk-latin-wght-normal.woff2')
+	require.resolve('@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2')
 ).toString('base64');
 
 const html = `<!doctype html>
@@ -37,7 +37,7 @@ const html = `<!doctype html>
 		<style>
 			@font-face {
 				font-family: '${FAMILY}';
-				font-weight: 400 900;
+				font-weight: 200 800;
 				src: url(data:font/woff2;base64,${font}) format('woff2');
 			}
 			* { box-sizing: border-box; margin: 0; }
@@ -50,7 +50,6 @@ const html = `<!doctype html>
 				background: ${token('ground')};
 				color: ${token('ink')};
 				font-family: '${FAMILY}', sans-serif;
-				font-feature-settings: 'ss01';
 			}
 			.screen {
 				width: 1000px;
@@ -63,9 +62,9 @@ const html = `<!doctype html>
 				border: 2px solid ${token('line')};
 				border-radius: 32px;
 				background:
-					radial-gradient(ellipse 70% 80% at 50% 0%, ${alpha('amber', 0.12)}, transparent 70%),
+					radial-gradient(ellipse 70% 80% at 50% 0%, ${alpha('accent', 0.12)}, transparent 70%),
 					${token('panel')};
-				box-shadow: 0 60px 120px -60px ${alpha('amber', 0.25)};
+				box-shadow: 0 60px 120px -60px ${alpha('accent', 0.25)};
 			}
 			h1 { font-size: 124px; font-weight: 800; letter-spacing: -0.035em; line-height: 1; }
 			p {
@@ -81,8 +80,8 @@ const html = `<!doctype html>
 				padding: 16px 40px;
 				font-size: 30px;
 				font-weight: 600;
-				color: ${token('amber-ink')};
-				background: ${token('amber')};
+				color: ${token('accent-ink')};
+				background: ${token('accent')};
 				border-radius: 14px;
 			}
 		</style>

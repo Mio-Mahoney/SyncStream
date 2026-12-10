@@ -7,7 +7,7 @@
 	/** A `relay` candidate is a connection that needed TURN; host and srflx ones did not. */
 	const candidateColor = $derived(
 		stats.candidateType === 'relay'
-			? 'text-amber'
+			? 'text-accent'
 			: stats.candidateType === 'unknown'
 				? 'text-white/50'
 				: 'text-white'
@@ -44,7 +44,7 @@
 		<dd>{stats.clockOffset.toFixed(0)}ms</dd>
 
 		<dt class="text-white/60">drift</dt>
-		<dd class={Math.abs(stats.drift) > 0.1 ? 'text-amber' : ''}>
+		<dd class={Math.abs(stats.drift) > 0.1 ? 'text-accent' : ''}>
 			{(stats.drift * 1000).toFixed(0)}ms
 		</dd>
 
@@ -65,7 +65,7 @@
 	</dl>
 
 	{#if stats.waitingOn.length}
-		<div class="mt-1 border-t border-white/20 pt-1 text-amber">
+		<div class="mt-1 border-t border-white/20 pt-1 text-accent">
 			waiting on {stats.waitingOn.join(', ')}
 		</div>
 	{/if}
