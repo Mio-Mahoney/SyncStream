@@ -28,9 +28,15 @@
 		 * viewport - so a host dropped a bad file and watched the screen not change.
 		 */
 		rejected?: Fault | null;
+		/**
+		 * `screen` stands in for the film before there is one: the empty screen,
+		 * at the film's own shape. `compact` opens under a film that is still
+		 * playing, where it must not compete with it.
+		 */
+		size?: 'screen' | 'compact';
 	};
 
-	let { onFile, onReject, busy = false, rejected = null }: Props = $props();
+	let { onFile, onReject, busy = false, rejected = null, size = 'screen' }: Props = $props();
 
 	const notVideo = (detail: string): Fault => ({ code: 'not-video', detail });
 
@@ -130,24 +136,22 @@
 	<!--
 		The whole window is the drop target, so the whole window is what lights up.
 		The scrim has to be heavy enough that the page reads as inert behind one
-		instruction; a light one leaves the picker below competing with this for
-		attention while both say the same thing.
-
-		pointer-events-none so the drop still reaches the window handler above.
+		instruction. pointer-events-none so the drop still reaches the window
+		handler above.
 	-->
 	<div
-		class="pointer-events-none fixed inset-0 z-20 flex items-center justify-center bg-moonstone-900/80 backdrop-blur-sm"
+		class="pointer-events-none fixed inset-0 z-30 flex items-center justify-center bg-ground/85 p-8"
 		data-testid="drop-overlay"
 	>
 		<p
-			class="rounded-lg border-2 border-dashed border-vanilla-100 px-12 py-10 text-3xl text-vanilla-100"
+			class="rounded-2xl border-2 border-dashed border-amber px-12 py-10 text-3xl font-semibold tracking-tight text-amber"
 		>
 			Drop it to play it here
 		</p>
 	</div>
 {/if}
 
-<div class="mb-4 flex w-full max-w-xl flex-col">
+<div class="flex w-full flex-col {size === 'screen' ? 'max-w-6xl' : ''}">
 	<!--
 		Above the drop zone, so the reason and the retry read as one thing: the
 		message ends in "drop another one" and the box that takes it is the next
@@ -158,12 +162,14 @@
 			<FaultNotice fault={rejected} testid="unplayable" />
 		</div>
 	{/if}
-
 	<!-- No lit state: while a file is over the page the overlay covers this entirely. -->
 	<label
-		class="flex w-full cursor-pointer flex-col items-center rounded-lg border-2 px-8 py-12 text-center transition focus-within:ring-2 focus-within:ring-moonstone-500 {busy
-			? 'cursor-progress border-solid border-moonstone-300 bg-white/50'
-			: 'border-dashed border-moonstone-400 bg-white/50 hover:border-moonstone-500 hover:bg-white/80'}"
+		class="group flex w-full cursor-pointer flex-col items-center justify-center rounded-xl border text-center transition-colors duration-150 focus-within:border-amber {size ===
+		'screen'
+			? 'aspect-video max-h-[calc(100dvh-8rem)] min-h-64 px-8 py-12'
+			: 'px-4 py-6'} {busy
+			? 'cursor-progress border-line bg-panel'
+			: 'border-dashed border-ink/25 bg-panel/60 hover:border-amber/60 hover:bg-panel'}"
 		data-testid="file-picker"
 	>
 		<input
@@ -174,27 +180,46 @@
 			disabled={busy}
 			data-testid="file-input"
 		/>
-
 		{#if busy}
-			<span class="spinner mb-3" aria-hidden="true"></span>
-			<span class="max-w-full truncate font-mono text-lg" data-testid="chosen-file">{chosen}</span>
-		{:else}
-			<svg
-				class="mb-3 h-10 w-10 text-moonstone-500"
-				viewBox="0 0 24 24"
-				fill="none"
-				stroke="currentColor"
-				stroke-width="1.5"
-				stroke-linecap="round"
-				stroke-linejoin="round"
-				aria-hidden="true"
+			<span class="spinner mb-4" aria-hidden="true"></span>
+			<span class="text-sm text-mute">Reading</span>
+			<span class="mt-1 max-w-full truncate text-lg font-semibold" data-testid="chosen-file"
+				>{chosen}</span
 			>
-				<path d="M12 16V4" />
-				<path d="m7 9 5-5 5 5" />
-				<path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
-			</svg>
-			<span class="text-lg">Drop a video here, or <u>browse</u></span>
-			<span class="mt-1 block text-sm text-moonstone-800">It never leaves your machine.</span>
+		{:else}
+			<span
+				class="grid place-items-center {size === 'screen'
+					? 'mb-5 h-14 w-14'
+					: 'mb-3 h-10 w-10'} rounded-full bg-amber/15 text-amber transition-colors duration-150 group-hover:bg-amber/25"
+			>
+				<svg
+					class="h-6 w-6"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+				>
+					<rect x="3" y="5" width="18" height="14" rx="2" />
+					<path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" />
+				</svg>
+			</span>
+			<span class="font-semibold tracking-tight {size === 'screen' ? 'text-xl' : 'text-base'}"
+				>{size === 'screen' ? 'Pick a video to play' : 'Pick another video'}</span
+			>
+			<span class="mt-2 text-sm text-mute"
+				>Drop it anywhere on this page, or <span
+					class="font-medium text-ink underline decoration-amber/60 underline-offset-4"
+					>browse your files</span
+				>.</span
+			>
+			{#if size === 'screen'}
+				<span class="mt-1 text-sm text-mute"
+					>It plays straight off your disk and never uploads.</span
+				>
+			{/if}
 		{/if}
 	</label>
 </div>
@@ -204,8 +229,8 @@
 		width: 2rem;
 		height: 2rem;
 		border-radius: 9999px;
-		border: 4px solid theme('colors.moonstone.200');
-		border-top-color: theme('colors.moonstone.500');
+		border: 3px solid rgb(var(--line));
+		border-top-color: rgb(var(--amber));
 		animation: spin 0.8s linear infinite;
 	}
 

@@ -269,15 +269,15 @@
 	onpointerleave={() => (hovering = false)}
 	onfocusin={(e) => (focusWithin = (e.target as HTMLElement).matches(':focus-visible'))}
 	onfocusout={() => (focusWithin = false)}
-	class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 {fullscreen
-		? 'absolute inset-x-0 bottom-0 bg-vanilla-200/90 transition-opacity duration-300 motion-reduce:transition-none'
-		: 'bg-vanilla-200'} {chromeHidden ? 'pointer-events-none opacity-0' : 'opacity-100'}"
+	class="relative z-20 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 {fullscreen
+		? '!absolute inset-x-0 bottom-0 bg-black/75 transition-opacity duration-300 motion-reduce:transition-none'
+		: 'bg-panel'} {chromeHidden ? 'pointer-events-none opacity-0' : 'opacity-100'}"
 	data-testid="controls"
 	data-chrome-hidden={chromeHidden}
 >
 	<button
 		onclick={onToggle}
-		class="order-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-tangerine-500 text-moonstone-900 transition hover:bg-tangerine-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-moonstone-500 sm:order-1"
+		class="order-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber text-amber-ink transition-colors duration-150 hover:bg-amber-hi sm:order-1"
 		title={playing ? 'Pause (space)' : 'Play (space)'}
 		aria-label={playing ? 'Pause' : 'Play'}
 		data-testid="play"
@@ -295,14 +295,14 @@
 	</button>
 
 	<span
-		class="order-3 shrink-0 font-mono text-sm tabular-nums text-moonstone-900 sm:order-2"
+		class="order-3 shrink-0 text-sm font-medium tabular-nums text-ink sm:order-2"
 		data-testid="elapsed"
 	>
 		{elapsed}
 	</span>
 
 	<!-- Only once the two timestamps are neighbours does the pair need reading as one. -->
-	<span class="order-3 -mx-1.5 text-sm text-moonstone-800 sm:hidden" aria-hidden="true">/</span>
+	<span class="order-3 -mx-1.5 text-sm text-mute sm:hidden" aria-hidden="true">/</span>
 
 	<!--
 		`basis-full` and not `w-full`: a flex child at 100% width still shrinks to
@@ -327,10 +327,7 @@
 		data-testid="seek"
 	/>
 
-	<span
-		class="order-4 shrink-0 font-mono text-sm tabular-nums text-moonstone-800"
-		data-testid="duration"
-	>
+	<span class="order-4 shrink-0 text-sm tabular-nums text-mute" data-testid="duration">
 		{total}
 	</span>
 
@@ -342,7 +339,7 @@
 	<div class="order-5 ml-auto flex shrink-0 items-center gap-1.5 sm:ml-0">
 		<button
 			onclick={toggleMute}
-			class="flex h-8 w-8 items-center justify-center rounded text-moonstone-900 transition hover:bg-vanilla-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-moonstone-500"
+			class="flex h-8 w-8 items-center justify-center rounded-md text-ink transition-colors duration-150 hover:bg-ink/10"
 			title={muted || volume === 0 ? 'Unmute (m)' : 'Mute (m)'}
 			aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
 			data-testid="mute"
@@ -394,7 +391,7 @@
 
 	<button
 		onclick={toggleFullscreen}
-		class="order-6 flex h-8 w-8 shrink-0 items-center justify-center rounded text-moonstone-900 transition hover:bg-vanilla-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-moonstone-500"
+		class="order-6 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink transition-colors duration-150 hover:bg-ink/10"
 		title={fullscreen ? 'Exit fullscreen (f)' : 'Fullscreen (f)'}
 		aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
 		data-testid="fullscreen"
@@ -429,16 +426,16 @@
 		appearance: none;
 		background: linear-gradient(
 			to right,
-			theme('colors.tangerine.600') var(--progress, 0%),
-			theme('colors.moonstone.200') var(--progress, 0%)
+			rgb(var(--amber)) var(--progress, 0%),
+			rgb(var(--ink) / 0.18) var(--progress, 0%)
 		);
 		border-radius: 9999px;
 		outline: none;
 	}
 
 	.seek:focus-visible {
-		outline: 2px solid theme('colors.moonstone.500');
-		outline-offset: 3px;
+		outline: 2px solid rgb(var(--amber));
+		outline-offset: 4px;
 	}
 
 	.seek::-webkit-slider-thumb {
@@ -447,27 +444,34 @@
 		width: 14px;
 		height: 14px;
 		border-radius: 9999px;
-		background: theme('colors.tangerine.700');
-		border: 2px solid theme('colors.vanilla.100');
+		background: rgb(var(--ink));
+		box-shadow: 0 1px 4px rgb(0 0 0 / 0.5);
 		cursor: pointer;
+		transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
 	.seek::-moz-range-thumb {
 		width: 14px;
 		height: 14px;
+		border: 0;
 		border-radius: 9999px;
-		background: theme('colors.tangerine.700');
-		border: 2px solid theme('colors.vanilla.100');
+		background: rgb(var(--ink));
+		box-shadow: 0 1px 4px rgb(0 0 0 / 0.5);
 		cursor: pointer;
 	}
 
+	.seek:hover::-webkit-slider-thumb,
+	.seek:active::-webkit-slider-thumb {
+		transform: scale(1.2);
+	}
+
 	.seek:disabled::-webkit-slider-thumb {
-		background: theme('colors.moonstone.300');
+		background: rgb(var(--faint));
 		cursor: default;
 	}
 
 	.seek:disabled::-moz-range-thumb {
-		background: theme('colors.moonstone.300');
+		background: rgb(var(--faint));
 		cursor: default;
 	}
 </style>

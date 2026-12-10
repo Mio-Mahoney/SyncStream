@@ -82,11 +82,25 @@
 	 * came for, and the wait is when it matters most: it is the difference between
 	 * a party assembling and sitting alone wondering whether to bother.
 	 */
+	/**
+	 * A wait that resolves into a film is shown as the screen the film will play
+	 * on, dark and waiting; a dead end is a card with a way out.
+	 */
+	const waiting = $derived(
+		phase === 'searching' ||
+			phase === 'found' ||
+			phase === 'rejected' ||
+			phase === 'opening' ||
+			phase === 'hostless'
+	);
+
 	const showOthers = $derived((phase === 'found' || phase === 'rejected') && others.length > 0);
 </script>
 
 <section
-	class="mt-12 w-full max-w-md rounded-xl border border-moonstone-200 bg-white/70 p-8 text-center"
+	class="w-full text-center {waiting
+		? 'flex max-w-6xl flex-col items-center justify-center rounded-xl border border-line bg-black/50 px-6 py-14 sm:aspect-video sm:max-h-[calc(100dvh-6rem)]'
+		: 'mt-6 max-w-md rounded-2xl border border-line bg-panel p-8 shadow-[0_24px_60px_-24px_rgb(0_0_0/0.7)] sm:mt-16'}"
 	data-testid="waiting-room"
 	data-phase={phase}
 >
@@ -101,7 +115,7 @@
 			a dead end, and the guest leaves a room that is about to start.
 		-->
 		<div
-			class="mx-auto mb-5 h-8 w-8 animate-spin rounded-full border-[3px] border-moonstone-200 border-t-tangerine-500"
+			class="mx-auto mb-6 h-8 w-8 animate-spin rounded-full border-[3px] border-line border-t-amber motion-reduce:[animation-duration:2.4s]"
 			role="status"
 			aria-label="Loading"
 		></div>
@@ -121,16 +135,20 @@
 			last line's job: a host who was looking at one and now is not would
 			otherwise assume this is broken.
 		-->
-		<h2 class="text-lg font-medium" data-testid="waiting-title">Opening your room</h2>
-		<p class="mx-auto mt-2 max-w-[18rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			Opening your room
+		</h2>
+		<p class="mx-auto mt-2 max-w-[22rem] text-sm text-mute">
 			Announcing it through a relay so your friends can find it. This usually takes a few seconds.
 		</p>
-		<p class="mx-auto mt-2 max-w-[18rem] text-sm text-moonstone-800">
+		<p class="mx-auto mt-2 max-w-[22rem] text-sm text-mute">
 			Your room code and invite link appear as soon as it's live.
 		</p>
 	{:else if phase === 'searching'}
-		<h2 class="text-lg font-medium" data-testid="waiting-title">Looking for room {code}</h2>
-		<p class="mx-auto mt-2 max-w-[18rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			Looking for room {code}
+		</h2>
+		<p class="mx-auto mt-2 max-w-[22rem] text-sm text-mute">
 			Finding the host through a relay. This usually takes a few seconds.
 		</p>
 	{:else if phase === 'found'}
@@ -139,8 +157,10 @@
 			anything to play. Saying so is the difference between a guest who waits
 			and one who assumes the code was wrong and re-types it.
 		-->
-		<h2 class="text-lg font-medium" data-testid="waiting-title">You're in</h2>
-		<p class="mx-auto mt-2 max-w-[18rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			You're in
+		</h2>
+		<p class="mx-auto mt-2 max-w-[22rem] text-sm text-mute">
 			Connected to {hostName || 'the host'}. The video starts as soon as they pick one.
 		</p>
 	{:else if phase === 'rejected'}
@@ -154,14 +174,18 @@
 			moves, and the detail goes behind a disclosure like every other
 			diagnostic on this screen.
 		-->
-		<h2 class="text-lg font-medium" data-testid="waiting-title">That video won't play</h2>
-		<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			That video won't play
+		</h2>
+		<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute">
 			{hostName || 'The host'} picked a video this app can't play, so nothing has started. They can pick
 			another one - you'll stay in the room, and it will start on its own.
 		</p>
 	{:else if phase === 'failed'}
-		<h2 class="text-lg font-medium" data-testid="waiting-title">No one is hosting room {code}</h2>
-		<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			No one is hosting room {code}
+		</h2>
+		<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute">
 			A room only exists while its host has the page open. Check the code, or ask them to send the
 			invite link again.
 		</p>
@@ -180,17 +204,17 @@
 			Said about the two networks rather than about the reader's: either end
 			can be the one behind the strict NAT, and nothing here can tell which.
 		-->
-		<h2 class="text-lg font-medium" data-testid="waiting-title">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
 			Couldn't connect to room {code}
 		</h2>
 		{#if cause === 'ice-failed'}
-			<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800" data-cause={cause}>
+			<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute" data-cause={cause}>
 				The room is open and someone in it answered, but your two networks wouldn't let a direct
 				connection through. A VPN, a phone hotspot, or an office or campus network is usually why.
 				Switching networks at either end often fixes it.
 			</p>
 		{:else}
-			<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800" data-cause={cause}>
+			<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute" data-cause={cause}>
 				The room is open and someone in it answered, but the connection never finished opening. That
 				is usually two networks that won't let a direct connection through (a VPN, a hotspot, an
 				office network), and sometimes a host who closed the page a moment ago. Try again; if it
@@ -204,8 +228,10 @@
 			because "Looking for room X" over a room that has already answered was a
 			spinner with no end and no account of itself.
 		-->
-		<h2 class="text-lg font-medium" data-testid="waiting-title">No host in room {code}</h2>
-		<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			No host in room {code}
+		</h2>
+		<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute">
 			Someone is in this room, but the host isn't. A room only plays while its host has the page
 			open, so they may have closed it. Ask them to open their invite link again - you'll connect as
 			soon as they do.
@@ -217,8 +243,10 @@
 			connection can be made, and a search would end in `failed` and send the
 			reader to check a code that is right.
 		-->
-		<h2 class="text-lg font-medium" data-testid="waiting-title">That link is missing its key</h2>
-		<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			That link is missing its key
+		</h2>
+		<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute">
 			An invite link ends in a key (the part after <code>#</code>), and this one doesn't, so the
 			room can't let you in. Links sometimes lose their ending when pasted. Ask the host to copy the
 			link again and send the whole thing.
@@ -234,8 +262,10 @@
 			this almost always is, but an occupancy collision throws the same error
 			with the same emptiness on screen, and the details below say which.
 		-->
-		<h2 class="text-lg font-medium" data-testid="waiting-title">Couldn't open the room</h2>
-		<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			Couldn't open the room
+		</h2>
+		<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute">
 			A room has to be announced through a public relay before anyone can join it, and that didn't
 			get through. Relays come and go, so trying again often works.
 		</p>
@@ -253,13 +283,15 @@
 			(use the https site on both), or sitting at the one that serves it
 			(use localhost there).
 		-->
-		<h2 class="text-lg font-medium" data-testid="waiting-title">This address can't connect</h2>
-		<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			This address can't connect
+		</h2>
+		<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute">
 			Browsers only allow the encryption a watch party runs on over https, or on the computer
 			serving the page. This one was opened over plain http{address ? ` at ${address}` : ''}, so it
 			can't reach anyone.
 		</p>
-		<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800">
+		<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute">
 			Open the site at its https address instead, on every computer that is joining.
 		</p>
 	{:else if phase === 'invalid'}
@@ -269,14 +301,18 @@
 			empty when their link is broken sends them to ask the host to reopen a
 			room that is already open.
 		-->
-		<h2 class="text-lg font-medium" data-testid="waiting-title">That link isn't a room</h2>
-		<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			That link isn't a room
+		</h2>
+		<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute">
 			Room codes are {CODE_LENGTH} characters, letters and numbers. The one in this address isn't, so
 			the link was probably cut short somewhere. Ask the host to send it again.
 		</p>
 	{:else}
-		<h2 class="text-lg font-medium" data-testid="waiting-title">The watch party is over</h2>
-		<p class="mx-auto mt-2 max-w-[20rem] text-sm text-moonstone-800">
+		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">
+			The watch party is over
+		</h2>
+		<p class="mx-auto mt-2 max-w-[24rem] text-sm text-mute">
 			The host closed the room. The video was streaming from their computer, so there is nothing
 			left to play.
 		</p>
@@ -302,31 +338,23 @@
 			a second attempt reaches. `invalid` gets none - the same broken code
 			cannot start working, so the button would be a lie.
 		-->
-		<div class="mt-6 flex justify-center gap-3">
+		<div class="mt-7 flex justify-center gap-3">
 			{#if phase === 'failed' || phase === 'unreachable' || phase === 'hostless' || phase === 'unopened'}
-				<button
-					onclick={onRetry}
-					class="rounded border border-tangerine-600 bg-tangerine-400 px-4 py-2 transition hover:bg-tangerine-500 active:bg-tangerine-600"
-					data-testid="retry">Try again</button
-				>
+				<button onclick={onRetry} class="btn btn-primary" data-testid="retry">Try again</button>
 			{/if}
-			<a
-				href={resolve('/')}
-				class="rounded border bg-moonstone-100 px-4 py-2 transition hover:bg-moonstone-200 active:bg-moonstone-300"
-				data-testid="go-home">Back to start</a
-			>
+			<a href={resolve('/')} class="btn btn-secondary" data-testid="go-home">Back to start</a>
 		</div>
 	{/if}
 
 	{#if canBeNamed && onRename}
-		<div class="mt-6 flex justify-center border-t border-moonstone-100 pt-4">
+		<div class="mt-6 flex justify-center border-t border-line pt-5">
 			<NameTag {name} {onRename} testid="guest-name" />
 		</div>
 	{/if}
 
 	{#if phase === 'rejected' && reason}
 		<details class="mt-6 text-left">
-			<summary class="cursor-pointer text-center text-xs text-moonstone-700">
+			<summary class="cursor-pointer text-center text-xs font-medium text-faint hover:text-mute">
 				Why it won't play
 			</summary>
 			<!--
@@ -334,7 +362,7 @@
 				cannot decode it" means the host's browser, and unattributed in front
 				of a guest it names the wrong machine.
 			-->
-			<p class="mt-2 text-xs text-moonstone-700">What the host's browser found in the file:</p>
+			<p class="mt-2 text-xs text-mute">What the host's browser found in the file:</p>
 			<div class="mt-1 text-xs break-words">
 				<FaultNotice fault={reason} tone="note" testid="reject-reason" />
 			</div>
@@ -348,10 +376,10 @@
 			and worth hiding from someone who just wants to watch a film.
 		-->
 		<details class="mt-6 text-left">
-			<summary class="cursor-pointer text-center text-xs text-moonstone-700">
+			<summary class="cursor-pointer text-center text-xs font-medium text-faint hover:text-mute">
 				Connection details
 			</summary>
-			<ul class="mt-2 space-y-1 font-mono text-xs break-words text-moonstone-700">
+			<ul class="mt-2 space-y-1 font-mono text-xs break-words text-mute">
 				{#each attempts as attempt (attempt)}
 					<li>{attempt}</li>
 				{/each}

@@ -591,6 +591,24 @@
 		if (!changing) unplayable = null;
 	}
 
+	/**
+	 * House lights. While the film runs and nothing needs explaining, the room's
+	 * chrome dims so the picture is the brightest thing on screen; the moment it
+	 * stops for any reason, or the host opens the picker, the lights come back up.
+	 * Hovering or tabbing into the chrome brings it up too (see the style block),
+	 * so nothing is ever out of reach, only out of the way.
+	 */
+	const lightsDown = $derived(
+		ready && playing && !changing && waitingOn.length === 0 && !waitingOnYou
+	);
+
+	/**
+	 * The room panel beside the film. A host has one from the moment the room is
+	 * open (the invite is the first thing worth doing); a guest has one once there
+	 * is a film, since before that the waiting room already says everything.
+	 */
+	const showAside = $derived((isHost && opened && !phase) || (!isHost && ready));
+
 	function toggleBarrier() {
 		barrierEnabled = !barrierEnabled;
 		host?.barrier.setEnabled(barrierEnabled);
@@ -650,295 +668,295 @@
 	<DebugOverlay />
 {/if}
 
-<main class="flex min-h-screen flex-col items-center px-4 py-6 font-sans">
-	<!--
-		Withheld until the code names a room. The header announced "Room
-		badcode-nonsense" in the same 2xl mono as a real code, directly above a
-		banner saying that is not a room code - dressing the URL's garbage up as a
-		room and then denying it. A failed announce read even worse, because that
-		code looks entirely real: it invites a host to send "Room VUF48U" to their
-		friends, and nobody is listening on it. A host's code mid-announce is worse
-		still: it looks real because it nearly always becomes real, which is exactly
-		what makes the collision case - where it is a stranger's room - passable.
-	-->
-	{#if codeNamesARoom}
+<!--
+	`data-lights` drives the house-lights dimming in the style block below:
+	down while a film plays uninterrupted, up for everything else.
+-->
+<div
+	class="room flex min-h-dvh flex-col lg:h-dvh"
+	data-lights={lightsDown ? 'down' : 'up'}
+	data-stopped={ready && !playing}
+>
+	<header class="chrome flex h-14 shrink-0 items-center gap-4 bg-velvet px-4 sm:px-6">
+		<span class="text-lg font-extrabold tracking-tight">SyncStream</span>
 		<!--
-			Just the code. The invite now lives wherever the host's attention already
-			is - the panel before the film, the bar under the player during it -
-			rather than in a corner button that had to be found, and that could only
-			ever be copied blind.
+			Withheld until the code names a room. The header announced "Room
+			badcode-nonsense" in the same type as a real code, directly above a
+			screen saying that is not a room code - dressing the URL's garbage up as
+			a room and then denying it. A failed announce read even worse, because
+			that code looks entirely real: it invites a host to send it to their
+			friends, and nobody is listening on it. A host's code mid-announce is
+			worse still: it looks real because it nearly always becomes real, which
+			is exactly what makes the collision case - where it is a stranger's room -
+			passable.
 		-->
-		<header class="mb-4 flex w-full max-w-5xl items-center gap-4">
-			<div>
-				<span class="text-sm text-moonstone-800">Room</span>
-				<b class="ml-2 font-mono text-2xl tracking-[0.2em]" data-testid="room-code">{shownCode}</b>
-			</div>
-		</header>
-	{/if}
+		{#if codeNamesARoom}
+			<span class="flex items-center gap-2 text-sm text-ink/70">
+				<span class="hidden sm:inline">Room</span>
+				<b
+					class="rounded-md border border-ink/25 px-2.5 py-1 text-[15px] font-semibold tracking-[0.28em] text-ink tabular-nums"
+					data-testid="room-code">{shownCode}</b
+				>
+			</span>
+		{/if}
+	</header>
 
-	{#if error}
-		<p
-			class="mb-4 max-w-2xl rounded bg-tangerine-100 px-4 py-3 text-tangerine-900"
-			role="alert"
-			data-testid="error"
-		>
-			{error}
-		</p>
-	{/if}
-
-	<!--
-		Deliberately still mounted once `unplayable` is set. A rejected file used
-		to take the picker down with it, so the host who dropped an .mkv read a
-		message telling them to remux it and had nothing left to drop the remux
-		onto short of reloading the page, which ends the room.
-
-		The rejection itself rides inside the picker rather than in a banner up
-		here. It is written for whoever holds the file, and the picker is the only
-		place they can act on it - see FilePicker's `rejected`. A guest's side of
-		the same fact goes to the waiting room, which words it for someone who is
-		not sitting at the machine that cannot decode the thing.
-	-->
-	{#if isHost && opened && !ready}
-		<!--
-			Above the picker, because this is the half of the wait that pays off
-			later: guests take time to arrive, and sending the link first means they
-			are connecting while the host is still finding a file. The host already
-			knew who had joined - `guests` has been populated since the first hello -
-			but the only thing rendering it lived inside the player block, hidden
-			until playback, so the whole pre-film wait reported nothing.
-		-->
-		<InvitePanel {shareUrl} {guests} {name} onRename={rename} />
-		<FilePicker
-			{onFile}
-			onReject={(fault) => (unplayable = fault)}
-			busy={reading}
-			rejected={unplayable}
-		/>
-	{/if}
-
-	{#if phase}
-		<WaitingRoom
-			{phase}
-			code={shownCode}
-			address={page.url.host}
-			{hostName}
-			attempts={rendezvousFailure?.attempts ?? []}
-			cause={rendezvousFailure instanceof UnreachableError ? rendezvousFailure.cause : 'timeout'}
-			reason={unplayable}
-			others={company.guests}
-			onRetry={retryRendezvous}
-			{name}
-			onRename={isHost ? undefined : rename}
-		/>
-	{/if}
-
-	<!--
-		Capped at the window, and a flex column so the cap lands on the film rather
-		than on everything under it. A 1080p film across the full 1024px of this
-		block is 576px tall, which with the control bar, the header and the page's
-		own padding put the player's bottom edge at y=700 of a 720px laptop window -
-		so the row beneath it (who is watching, the invite link, the way off a wrong
-		film) began at y=712 and was sliced in half by the fold. Every one of those
-		facts was built to be read while the film plays, and none of them were.
-
-		`100dvh` minus 6rem: the header (2rem plus its 1rem margin) and the page's
-		1.5rem of padding at each end, which is everything between this block and the
-		window. Only a cap - a film in a tall window still renders at its own size
-		and the block hugs it, exactly as before.
-	-->
-	<div class="flex max-h-[calc(100dvh-6rem)] w-full max-w-5xl flex-col" class:hidden={!ready}>
-		<div
-			bind:this={player}
-			class="player relative flex min-h-0 flex-col overflow-hidden rounded bg-black"
-		>
-			<!--
-				`min-h-0` is what lets the film shrink under the cap at all, and
-				`object-contain` is what keeps it the right shape when it does - the box
-				loses height, the picture keeps its aspect ratio and gains bars, which
-				are already the colour of the player behind them.
-			-->
-			<video
-				bind:this={video}
-				ontimeupdate={onTimeUpdate}
-				onloadedmetadata={syncDuration}
-				ondurationchange={syncDuration}
-				onplay={syncPlayState}
-				onpause={syncPlayState}
-				onended={syncPlayState}
-				class="min-h-0 w-full bg-black object-contain"
-				data-testid="video"
-				playsinline
-			></video>
-
-			<PlayerControls
-				{video}
-				container={player}
-				{ready}
-				{playing}
-				{currentTime}
-				{duration}
-				onToggle={togglePlay}
-				onSeek={seek}
-			/>
-
-			<!--
-				Inside the player, not below it. This is the fullscreen element, and a
-				sibling of it is not painted while fullscreen is up - so the one account
-				anybody gets of a film that froze on its own was withheld from whoever
-				was watching the way a film is meant to be watched: full screen, staring
-				at a picture that had just stopped, with nothing on it saying why.
-
-				`waitingOnYou` is its own condition, not folded into the list: the guest
-				the room is waiting for is excluded from `on` precisely so the banner can
-				address them, which means their own stall shows up here as an empty list.
-			-->
-			<!--
-				One explanation at a time, and the barrier's comes first. Both answer
-				"why has the film stopped", and both can be true at once - a guest can
-				run out of buffer under a film somebody had already paused - but the
-				barrier's is the one with something still happening in it, and two
-				banners stacked on one picture read as two separate faults.
-
-				`playing` gates the attribution because the room's own play state is
-				what makes it true: `pausedBy` is the last person to have stopped the
-				film, which stops explaining anything the moment it runs again.
-			-->
-			{#if waitingOn.length || waitingOnYou}
-				<BarrierNotice on={waitingOn} you={waitingOnYou} {started} />
-			{:else if !playing && pausedBy && !pausedByYou}
-				<PausedNotice by={pausedBy} />
+	<div
+		class="flex min-h-0 flex-1 flex-col lg:grid lg:overflow-hidden {showAside
+			? 'lg:grid-cols-[minmax(0,1fr)_20rem]'
+			: 'lg:grid-cols-1'}"
+	>
+		<main class="flex min-w-0 flex-col items-center p-4 sm:p-5 lg:overflow-y-auto">
+			{#if error}
+				<p
+					class="mb-4 w-full max-w-2xl rounded-lg border border-danger-line bg-danger-surface px-4 py-3 text-ink"
+					role="alert"
+					data-testid="error"
+				>
+					{error}
+				</p>
 			{/if}
-		</div>
 
-		<!--
-			The invite panel's two facts do not stop mattering once the film starts:
-			who is here, and how to let one more person in. Both used to get worse at
-			exactly that moment - names collapsed to a "1 watching" count, and the
-			only way to invite became a corner button with no link on screen behind
-			it.
-		-->
-		<!--
-			On `ready`, not on the enclosing block's `hidden`: that block stays
-			mounted so the <video> survives, which would otherwise leave this bar's
-			invite button in the DOM alongside the panel's - two invite affordances,
-			one of them invisible.
-		-->
-		<!--
-			The guest's half of the bar, and the last screen in the app where the room
-			went unaccounted for. A host has been told who is here since the invite
-			panel; a guest watching a film had a page consisting of the room code and a
-			clock, so the people they came to watch WITH - the entire difference between
-			this and opening the file alone - were nowhere on it. The names were live in
-			the guest's own engine the whole time, learned from each peer's hello, and
-			simply never left it.
-
-			Under the player, exactly where the host reads the same fact, and gated on
-			`ready` for the same reason HostBar is: the enclosing block stays mounted to
-			preserve the <video>, so `hidden` would leave this in the DOM through every
-			phase the waiting room is speaking for.
-		-->
-		{#if !isHost && ready}
 			<!--
-				The guest's counterpart of HostBar, and named here for the same reason it
-				is there: this row is the room's people, and the reader is one of them.
-				A guest who arrives after the film has started never sees the waiting
-				room long enough to be asked anything, so without this the only people
-				who could ever say who they are would be the ones who turned up early.
-			-->
-			<!--
-				What they are watching, then who with. The host reads the same two facts
-				in the same order under their own player - one film, one room, and no
-				reason for the two ends of it to disagree about either.
-			-->
-			<NowPlaying title={film} testid="guest-now-playing" />
-			<div class="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-				<Presence names={room} reader="guest" testid="company" />
-				<NameTag {name} onRename={rename} testid="guest-name" />
-			</div>
-		{/if}
+				Deliberately still mounted once `unplayable` is set. A rejected file used
+				to take the picker down with it, so the host who dropped an .mkv read a
+				message telling them to remux it and had nothing left to drop the remux
+				onto short of reloading the page, which ends the room.
 
-		<!--
-			The two notes a playing film can carry about something that did NOT
-			happen to it. Under the player and not over it: the film is fine and
-			still running, and a banner on the picture would say otherwise.
-
-			A failed switch is told to everyone - a guest who watched the host try
-			and fail otherwise sees nothing change and has no idea whether the host
-			knows. A guest who cannot play is the host's to read: the barrier has
-			already let go of them, and this is the only account anyone gets of why
-			one friend is not watching.
-		-->
-		{#if ready && switchFailed}
-			<div class="mt-3">
-				<FaultNotice
-					fault={switchFailed.fault}
-					lead="Couldn't switch to {switchFailed.title}. This video keeps playing."
-					tone="note"
-					testid="switch-failed"
+				The picker stands where the film will play: it is the empty screen, and
+				the invite panel beside it is the half of the wait that pays off later.
+			-->
+			{#if isHost && opened && !ready}
+				<FilePicker
+					{onFile}
+					onReject={(fault) => (unplayable = fault)}
+					busy={reading}
+					rejected={unplayable}
 				/>
-			</div>
-		{/if}
-		{#if isHost && ready}
-			{#each cannotPlay as c (c.peerId)}
-				<div class="mt-3">
-					<FaultNotice
-						fault={c.fault}
-						lead="{c.name}'s browser can't play this video, so the room isn't waiting for them."
-						tone="note"
-						testid="cannot-play"
-					/>
-				</div>
-			{/each}
-		{/if}
+			{/if}
 
-		{#if isHost && ready}
-			<HostBar
-				{shareUrl}
-				{guests}
-				{name}
-				onRename={rename}
-				title={film}
-				note={converting}
-				{barrierEnabled}
-				onToggleBarrier={toggleBarrier}
-				{changing}
-				onToggleChanging={toggleChanging}
-			/>
+			{#if phase}
+				<WaitingRoom
+					{phase}
+					code={shownCode}
+					address={page.url.host}
+					{hostName}
+					attempts={rendezvousFailure?.attempts ?? []}
+					cause={rendezvousFailure instanceof UnreachableError
+						? rendezvousFailure.cause
+						: 'timeout'}
+					reason={unplayable}
+					others={company.guests}
+					onRetry={retryRendezvous}
+					{name}
+					onRename={isHost ? undefined : rename}
+				/>
+			{/if}
+
+			<!--
+				Capped at the window, and a flex column so the cap lands on the film
+				rather than on the control bar. 100dvh minus the header (3.5rem) and this
+				column's padding at each end, which is everything between the player and
+				the window: a 1080p film on a 1280x720 laptop keeps everything the room
+				needs on screen without scrolling. Only a cap - a film in a tall window
+				still renders at its own size and the block hugs it.
+
+				The block stays mounted when hidden so the <video> survives.
+			-->
+			<div class="flex max-h-[calc(100dvh-6rem)] w-full max-w-6xl flex-col" class:hidden={!ready}>
+				<div
+					bind:this={player}
+					class="player relative flex min-h-0 flex-col overflow-hidden rounded-xl bg-black shadow-[0_24px_60px_-20px_rgb(0_0_0/0.8)]"
+				>
+					<!--
+						`min-h-0` is what lets the film shrink under the cap at all, and
+						`object-contain` keeps it the right shape when it does.
+					-->
+					<video
+						bind:this={video}
+						ontimeupdate={onTimeUpdate}
+						onloadedmetadata={syncDuration}
+						ondurationchange={syncDuration}
+						onplay={syncPlayState}
+						onpause={syncPlayState}
+						onended={syncPlayState}
+						class="min-h-0 w-full bg-black object-contain"
+						data-testid="video"
+						playsinline
+					></video>
+
+					<PlayerControls
+						{video}
+						container={player}
+						{ready}
+						{playing}
+						{currentTime}
+						{duration}
+						onToggle={togglePlay}
+						onSeek={seek}
+					/>
+
+					<!--
+						Inside the player, not beside it: this is the fullscreen element, and
+						a sibling of it is not painted while fullscreen is up.
+
+						One explanation at a time, and the barrier's comes first. Both answer
+						"why has the film stopped", and two banners stacked on one picture
+						read as two separate faults. `waitingOnYou` is its own condition: the
+						guest the room is waiting for is excluded from `on` precisely so the
+						banner can address them.
+
+						`playing` gates the attribution because the room's own play state is
+						what makes it true: `pausedBy` stops explaining anything the moment
+						the film runs again.
+					-->
+					{#if waitingOn.length || waitingOnYou}
+						<BarrierNotice on={waitingOn} you={waitingOnYou} {started} />
+					{:else if !playing && pausedBy && !pausedByYou}
+						<PausedNotice by={pausedBy} />
+					{/if}
+				</div>
+			</div>
+		</main>
+
+		{#if showAside}
+			<!--
+				The room beside the film: what is on, who is here, and (for a host) how
+				to let one more person in. Beside rather than under, so a 16:9 film on a
+				laptop keeps its full height and these facts are still on screen while
+				it plays. On a narrow window it stacks under the player instead.
+			-->
+			<aside
+				class="chrome rail flex flex-1 flex-col gap-6 border-t border-line bg-rail p-5 lg:overflow-y-auto lg:border-t-0 lg:border-l"
+				data-testid="room-panel"
+			>
+				{#if isHost && !ready}
+					<!--
+						Before the film: guests take time to arrive, and sending the link
+						first means they are connecting while the host is still finding a
+						file.
+					-->
+					<InvitePanel {shareUrl} {guests} {name} onRename={rename} />
+				{:else if isHost}
+					<HostBar
+						{shareUrl}
+						{guests}
+						{name}
+						onRename={rename}
+						title={film}
+						note={converting}
+						{barrierEnabled}
+						onToggleBarrier={toggleBarrier}
+						{changing}
+						onToggleChanging={toggleChanging}
+					/>
+					<!--
+						Beside the film rather than in place of it, so the film everyone is
+						still watching keeps playing while the host looks for its
+						replacement, and right under the button that opened it. `onSource`
+						closes it once the new file is accepted; a rejected one leaves it
+						open, which is the whole point of the picker surviving a rejection.
+					-->
+					{#if changing}
+						<div bind:this={changePicker} class="-mt-2">
+							<FilePicker
+								size="compact"
+								{onFile}
+								onReject={(fault) => (unplayable = fault)}
+								busy={reading}
+								rejected={unplayable}
+							/>
+						</div>
+					{/if}
+				{:else}
+					<!--
+						The guest's side of the same panel: what they are watching, then who
+						with, then who they are. The host reads the same facts in the same
+						order, and the names were live in the guest's own engine the whole
+						time, learned from each peer's hello.
+					-->
+					<NowPlaying title={film} testid="guest-now-playing" />
+					<section class="flex flex-col gap-3">
+						<Presence
+							names={room}
+							people={[
+								...(company.host ? [{ name: company.host, note: 'host' }] : []),
+								...company.guests.map((g) => ({ name: g })),
+								{ name, note: 'you' }
+							]}
+							reader="guest"
+							testid="company"
+						/>
+						<NameTag {name} onRename={rename} testid="guest-name" />
+					</section>
+				{/if}
+
+				<!--
+					The two notes a playing film can carry about something that did NOT
+					happen to it. Beside the player and not over it: the film is fine and
+					still running, and a banner on the picture would say otherwise.
+				-->
+				{#if ready && switchFailed}
+					<FaultNotice
+						fault={switchFailed.fault}
+						lead="Couldn't switch to {switchFailed.title}. This video keeps playing."
+						tone="note"
+						testid="switch-failed"
+					/>
+				{/if}
+				{#if isHost && ready}
+					{#each cannotPlay as c (c.peerId)}
+						<FaultNotice
+							fault={c.fault}
+							lead="{c.name}'s browser can't play this video, so the room isn't waiting for them."
+							tone="note"
+							testid="cannot-play"
+						/>
+					{/each}
+				{/if}
+			</aside>
 		{/if}
 	</div>
-
-	<!--
-		Below the player rather than in place of it, so the film everyone is still
-		watching keeps playing while the host looks for its replacement - and so
-		backing out of the picker costs nothing. `onSource` closes it once the new
-		file is accepted; a rejected one leaves it open, which is the whole point of
-		the picker surviving a rejection.
-	-->
-	{#if isHost && ready && changing}
-		<div bind:this={changePicker} class="mt-6 flex w-full flex-col items-center">
-			<FilePicker
-				{onFile}
-				onReject={(fault) => (unplayable = fault)}
-				busy={reading}
-				rejected={unplayable}
-			/>
-		</div>
-	{/if}
-</main>
+</div>
 
 <style>
 	/**
 	 * Fullscreen lands on the wrapper, not the video, so the controls come with
-	 * it.
-	 *
-	 * The column, the shrinking film and its `object-contain` are the wrapper's
-	 * own utilities now, and serve both modes. All fullscreen still asks for is
-	 * that the film *grow*, rather than hugging its aspect ratio: the bar takes
-	 * itself out of flow here and lies over the foot of the picture, so the film
-	 * is the only thing left in the column and there is a whole screen for it to
-	 * fill - which is the entire point of having asked for one.
+	 * it. All fullscreen asks for is that the film grow rather than hug its
+	 * aspect ratio: the bar lies over the foot of the picture there, so the film
+	 * is the only thing left in the column.
 	 */
 	.player:fullscreen video {
 		flex: 1;
+	}
+
+	/**
+	 * House lights down: the chrome steps back while the film plays. It comes
+	 * straight back under the pointer or the keyboard, so it is dimmed, never
+	 * hidden, and nothing in it ever needs a second gesture to reach.
+	 */
+	.chrome {
+		transition:
+			filter 600ms cubic-bezier(0.16, 1, 0.3, 1),
+			background-color 600ms cubic-bezier(0.16, 1, 0.3, 1),
+			box-shadow 600ms cubic-bezier(0.16, 1, 0.3, 1);
+	}
+	.room[data-lights='down'] .chrome:not(:hover):not(:focus-within) {
+		/* Value, not opacity or saturation: the band stays velvet and the rail's
+		   text stays above 4.5:1, it is only the room that got darker. */
+		filter: brightness(0.75);
+	}
+	/* And up again when the film stops: the band brightens with the picture. */
+	.room[data-stopped='true'] .rail {
+		background-image: linear-gradient(rgb(var(--amber) / 0.08), transparent 16rem);
+	}
+	.room[data-stopped='true'] header.chrome {
+		background-color: rgb(var(--velvet-hi));
+		box-shadow: 0 8px 32px -8px rgb(var(--amber) / 0.25);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.chrome {
+			transition: none;
+		}
 	}
 </style>

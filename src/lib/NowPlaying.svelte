@@ -15,18 +15,15 @@
 </script>
 
 <!--
-	`truncate` and not a shorter string: a long filename must not push the row wider
-	than the player, and the tooltip is where the whole name stays - unlike the
-	wire's cap in film.ts, nothing is lost here. `min-w-0` because this is a flex
-	child of the room block, and truncate does nothing to a child that will not
-	shrink under its own content.
+	`truncate` and not a shorter string: a long filename must not push the panel
+	wider, and the tooltip is where the whole name stays. Two lines before it
+	truncates, since a film's name is the one thing in this panel worth reading.
 -->
-<p
-	class="mt-3 min-w-0 truncate text-sm text-moonstone-800"
-	{title}
-	data-testid={testid}
-	data-title={title}
->
-	<span class="text-moonstone-700">Now playing</span>
-	<b class="ml-1 font-medium text-moonstone-900">{title}</b>
-</p>
+<div class="min-w-0" {title} data-testid={testid} data-title={title}>
+	<p class="label">Now playing</p>
+	<p
+		class="mt-1.5 line-clamp-2 text-[17px] leading-snug font-semibold tracking-tight break-words text-ink"
+	>
+		{title}
+	</p>
+</div>

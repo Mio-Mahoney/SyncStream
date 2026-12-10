@@ -561,10 +561,16 @@ test('the room fits a laptop window with the film playing', async ({ page, conte
 	expect(await height(guest, 'video')).toBeGreaterThan(480);
 
 	// A window with room to spare is not capped: the cap is a ceiling, not a size.
+	// Unshrunk means the film is as tall as its own shape makes it at the width
+	// the stage gives it, with no bars: the height follows from the width.
 	await page.setViewportSize({ width: 1280, height: 1000 });
-	await expect
-		.poll(() => height(page, 'video'), { message: 'a tall window to render the film unshrunk' })
-		.toBe(576);
+	const natural = () =>
+		page.evaluate(() => {
+			const v = document.querySelector<HTMLVideoElement>('[data-testid="video"]')!;
+			const r = v.getBoundingClientRect();
+			return Math.abs(r.height - (r.width * v.videoHeight) / v.videoWidth) < 1;
+		});
+	await expect.poll(natural, { message: 'a tall window to render the film unshrunk' }).toBe(true);
 });
 
 /**

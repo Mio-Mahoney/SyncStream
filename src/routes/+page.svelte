@@ -95,69 +95,71 @@
 	/>
 </svelte:head>
 
-<main class="flex min-h-screen flex-col items-center justify-center px-6 py-12 font-sans">
-	<h1 class="mb-3 text-center text-5xl">SyncStream</h1>
-	<p class="mb-10 max-w-md text-center text-moonstone-800">
-		Play a video off your own disk and watch it together, in sync. Nothing uploads anywhere.
-	</p>
-
-	<div class="w-full max-w-sm">
+<main class="flex min-h-dvh flex-col px-5 py-6 sm:px-8">
+	<div class="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center gap-8 py-8">
 		<!--
-			Hosting is the action a first-time visitor is here for; joining needs a
-			code they can only have been given. They used to sit side by side at
-			equal weight under a code box that dominated the page, which read as
-			"enter a code" being the way in.
+			The screen before the film: the one thing in a dark room that is lit.
+			Hosting is the action a first-time visitor is here for, so it is the only
+			action on it; joining needs a link they can only have been given, and
+			sits below at lower weight.
 		-->
-		<section class="rounded-xl border border-moonstone-200 bg-white/70 p-6 text-center">
-			<h2 class="text-lg font-medium">Start a watch party</h2>
-			<p class="mx-auto mt-1 mb-5 max-w-[16rem] text-sm text-moonstone-800">
-				Open a room, pick a video, and invite people with a link.
+		<section
+			class="screen relative flex flex-col items-center justify-center overflow-hidden rounded-2xl border border-line px-6 py-16 text-center sm:aspect-[2.2/1] sm:py-10"
+		>
+			<h1 class="text-5xl font-extrabold tracking-[-0.035em] sm:text-6xl">SyncStream</h1>
+			<p class="mt-4 max-w-md text-lg text-balance text-mute">
+				Play a video off your own disk and watch it together, in sync. Nothing uploads anywhere.
 			</p>
-			<button
-				class="w-full rounded border border-tangerine-600 bg-tangerine-400 px-4 py-3 text-xl transition hover:bg-tangerine-500 active:bg-tangerine-600"
-				onclick={createRoom}>Create room</button
-			>
+			<button class="btn btn-primary mt-8 px-7 py-3 text-base" onclick={createRoom}>
+				Create room
+			</button>
+			<p class="mt-3 text-sm text-faint">Then pick a video and send the invite link.</p>
 		</section>
 
-		<div class="my-5 flex items-center gap-3 text-sm text-moonstone-700">
-			<span class="h-px flex-1 bg-moonstone-200"></span>
-			<span>or join one</span>
-			<span class="h-px flex-1 bg-moonstone-200"></span>
-		</div>
-
-		<section class="rounded-xl border border-moonstone-200 bg-white/70 p-6">
-			<label for="invite-link" class="block text-center text-sm text-moonstone-800">
-				Paste the invite link
-			</label>
-			<input
-				id="invite-link"
-				bind:value={link}
-				oninput={onInput}
-				onkeydown={(e) => e.key === 'Enter' && join()}
-				placeholder="https://…/room/K7M4PQ#k=…"
-				aria-label="Invite link"
-				aria-invalid={error ? 'true' : undefined}
-				autocapitalize="off"
-				autocomplete="off"
-				spellcheck="false"
-				class="mt-3 h-[52px] w-full rounded border-2 border-slate-400 bg-white/75 px-3 text-center font-mono text-base outline-none focus:border-moonstone-500 focus:bg-white focus:placeholder-transparent"
-			/>
+		<section class="mx-auto w-full max-w-xl">
+			<label for="invite-link" class="label block">Have an invite link? Paste it here.</label>
+			<div class="mt-2 flex gap-2">
+				<input
+					id="invite-link"
+					bind:value={link}
+					oninput={onInput}
+					onkeydown={(e) => e.key === 'Enter' && join()}
+					placeholder="https://…/room/K7M4PQ#k=…"
+					aria-label="Invite link"
+					aria-invalid={error ? 'true' : undefined}
+					autocapitalize="off"
+					autocomplete="off"
+					spellcheck="false"
+					class="field min-w-0 flex-1 py-2.5 font-mono text-sm aria-[invalid=true]:border-danger-line"
+				/>
+				<button onclick={join} disabled={!canJoin} class="btn btn-secondary px-5">Join</button>
+			</div>
 			<!-- Belongs against the field it is about, not at the foot of the page. -->
 			{#if error}
-				<p
-					class="mt-2 text-center text-sm text-tangerine-800"
-					role="alert"
-					data-testid="join-error"
-				>
+				<p class="mt-2 text-sm text-danger" role="alert" data-testid="join-error">
 					{error}
 				</p>
 			{/if}
-			<button
-				onclick={join}
-				disabled={!canJoin}
-				class="mt-3 w-full rounded border bg-moonstone-100 px-4 py-2 text-xl transition hover:bg-moonstone-200 active:bg-moonstone-300 disabled:opacity-40 disabled:hover:bg-moonstone-100"
-				>Join</button
-			>
 		</section>
 	</div>
+
+	<footer
+		class="mx-auto flex max-w-4xl flex-wrap justify-center gap-x-6 gap-y-1 text-xs text-faint"
+	>
+		<span>No accounts</span>
+		<span>No uploads</span>
+		<span>Peer to peer, straight from the host's disk</span>
+	</footer>
 </main>
+
+<style>
+	/* The house lights are down and the screen is the one lit thing in the room. */
+	.screen {
+		background:
+			radial-gradient(ellipse 70% 80% at 50% 0%, rgb(var(--amber) / 0.1), transparent 70%),
+			rgb(var(--panel));
+		box-shadow:
+			0 40px 80px -40px rgb(var(--amber) / 0.18),
+			0 24px 60px -24px rgb(0 0 0 / 0.8);
+	}
+</style>

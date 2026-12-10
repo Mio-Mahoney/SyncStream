@@ -79,23 +79,34 @@
 			readonly
 			aria-label="Invite link"
 			onfocus={(e) => e.currentTarget.select()}
-			class="min-w-0 flex-1 rounded border border-moonstone-300 bg-white/75 px-3 py-2 font-mono text-sm outline-none focus:border-moonstone-500"
+			class="field min-w-0 flex-1 font-mono text-xs"
 			data-testid="invite-link"
 		/>
 	{/if}
 	<button
 		onclick={copy}
-		class="shrink-0 rounded border border-tangerine-600 bg-tangerine-400 transition hover:bg-tangerine-500 active:bg-tangerine-600 {variant ===
-		'panel'
-			? 'px-4 py-2'
-			: 'px-3 py-1 text-sm'}"
-		data-testid="copy-link">{copied ? 'Copied' : label}</button
+		class="btn btn-primary shrink-0 {variant === 'compact' && !manual ? 'w-full' : ''}"
+		data-testid="copy-link"
 	>
+		{#if copied}
+			<svg
+				class="h-4 w-4"
+				viewBox="0 0 16 16"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="2"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+				aria-hidden="true"><path d="m3 8.5 3 3 7-7" /></svg
+			>
+		{/if}
+		{copied ? 'Copied' : label}
+	</button>
 </div>
 
 {#if manual}
-	<p class="mt-2 text-sm text-tangerine-800" role="alert" data-testid="copy-manual">
-		The browser would not let the page reach the clipboard. The link is selected - press Ctrl+C (⌘C
-		on a Mac).
+	<p class="mt-2 text-sm text-danger" role="alert" data-testid="copy-manual">
+		The browser would not let the page reach the clipboard. The link is selected, so press Ctrl+C
+		(or ⌘C on a Mac).
 	</p>
 {/if}

@@ -48,3 +48,10 @@ skills-lock.json
 /*.avi
 /*.webm
 tests/fixtures/real-movie.mp4
+
+# Impeccable design tooling: review captures and mocks are working material.
+# PRODUCT.md, DESIGN.md and .impeccable/surfaces/ are committed.
+/.impeccable/review/
+/.impeccable/mocks/
+/.impeccable/config.local.json
+playwright.local.config.ts
