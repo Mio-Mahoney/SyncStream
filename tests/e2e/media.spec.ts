@@ -44,12 +44,12 @@ test('a file with no audio track plays', async ({ page, context }) => {
 });
 
 /**
- * Chromium reports AudioDecoder.isConfigSupported({codec:'ac-3'}) === false, so
- * it cannot decode AC-3 and therefore cannot convert it to AAC either. The file
- * is rejected.
+ * DTS has no decoder here: not in WebCodecs, and no WebAssembly build stands
+ * in for it as one does for AC-3 and E-AC-3 (dolby.spec.ts). The file is
+ * rejected.
  */
-test('AC-3 audio is rejected with the real reason, not silently muted', async ({ page }) => {
-	await openHost(page, 'ac3-audio.mp4');
+test('DTS audio is rejected with the real reason, not silently muted', async ({ page }) => {
+	await openHost(page, 'dts-audio.mkv');
 
 	const probed = await until(
 		() => snapshot(page),
@@ -63,7 +63,7 @@ test('AC-3 audio is rejected with the real reason, not silently muted', async ({
 
 	await expect(page.getByTestId('unplayable')).toBeVisible();
 	const shown = (await page.getByTestId('unplayable').textContent())!.toLowerCase();
-	expect(shown, 'the message must name AC-3 rather than say "unsupported"').toContain('ac-3');
+	expect(shown, 'the message must name DTS rather than say "unsupported"').toContain('dts');
 });
 
 /**
@@ -96,7 +96,7 @@ test('a sparse-keyframe file is rejected naming the cause, not streamed as one g
 
 /** The picker stays mounted after a rejection; reloading instead would end the room. */
 test('a host can pick another file after one is rejected', async ({ page }) => {
-	const { errors } = await openHost(page, 'ac3-audio.mp4');
+	const { errors } = await openHost(page, 'dts-audio.mkv');
 
 	await expect(page.getByTestId('unplayable')).toBeVisible();
 	await expect(page.getByTestId('file-picker')).toBeVisible();
@@ -131,7 +131,7 @@ test("a guest is told the host's file will not play, and not blamed for it", asy
 		{ what: 'the guest to reach the host', timeout: 60_000 }
 	);
 
-	await page.getByTestId('file-input').setInputFiles(fixture('ac3-audio.mp4'));
+	await page.getByTestId('file-input').setInputFiles(fixture('dts-audio.mkv'));
 
 	await expect(guest.getByTestId('waiting-room')).toHaveAttribute('data-phase', 'rejected', {
 		timeout: 30_000
@@ -142,7 +142,7 @@ test("a guest is told the host's file will not play, and not blamed for it", asy
 	// The host's reason is kept behind a disclosure.
 	await expect(guest.getByTestId('reject-reason')).toBeHidden();
 	await guest.getByText("Why it won't play").click();
-	expect((await guest.getByTestId('reject-reason').textContent())!.toLowerCase()).toContain('ac-3');
+	expect((await guest.getByTestId('reject-reason').textContent())!.toLowerCase()).toContain('dts');
 
 	expect(errors, 'guest page errors').toEqual([]);
 });
@@ -159,7 +159,7 @@ test('a host picking a playable file clears the rejection from the guest', async
 		{ what: 'the guest to reach the host', timeout: 60_000 }
 	);
 
-	await page.getByTestId('file-input').setInputFiles(fixture('ac3-audio.mp4'));
+	await page.getByTestId('file-input').setInputFiles(fixture('dts-audio.mkv'));
 	await expect(guest.getByTestId('waiting-room')).toHaveAttribute('data-phase', 'rejected', {
 		timeout: 30_000
 	});

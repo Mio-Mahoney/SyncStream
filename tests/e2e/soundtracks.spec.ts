@@ -1,48 +1,24 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openGuest, openHost, snapshot, until, videoTime } from './helpers';
+import { heardHz, openGuest, openHost, snapshot, until, videoTime } from './helpers';
 
 /**
- * A film with several audio tracks: an E-AC-3 default no desktop Chromium
- * decodes, then Spanish and an English commentary in AAC. It used to be judged
- * by its first audio track alone, and refused. It plays on the others, the
- * host is told which one was left out, and every viewer picks their own.
+ * A film with several audio tracks: an E-AC-3 default that no browser plays
+ * as it is, then Spanish and an English commentary in AAC. The default is
+ * converted to AAC (dolby.spec.ts); the others stream untouched, and every
+ * viewer picks their own.
  */
 /** The same soundtracks in both containers the host can open. */
 const FILMS = ['multi-audio.mp4', 'multi-audio.mkv'];
+const ENGLISH = 'English';
 const SPANISH = 'Español';
 const COMMENTARY = "English · Director's commentary";
 
 /** The fixture's tones, one per track: what each soundtrack sounds like. */
+const ENGLISH_HZ = 440;
 const SPANISH_HZ = 660;
 const COMMENTARY_HZ = 880;
 
 const options = (page: Page) => page.getByTestId('soundtrack-option');
-
-/**
- * The loudest frequency coming out of the page's <video>, in Hz. The oracle
- * for "this is the soundtrack being heard", which the player's own idea of
- * its active track is not: it is what the element actually plays.
- */
-const heardHz = (page: Page): Promise<number> =>
-	page.evaluate(async () => {
-		const video = document.querySelector('video') as HTMLVideoElement & {
-			captureStream(): MediaStream;
-		};
-		const ctx = new AudioContext();
-		try {
-			const analyser = ctx.createAnalyser();
-			analyser.fftSize = 8192;
-			ctx.createMediaStreamSource(video.captureStream()).connect(analyser);
-			await new Promise((r) => setTimeout(r, 500));
-			const bins = new Float32Array(analyser.frequencyBinCount);
-			analyser.getFloatFrequencyData(bins);
-			let loudest = 1;
-			for (let i = 1; i < bins.length; i++) if (bins[i] > bins[loudest]) loudest = i;
-			return (loudest * ctx.sampleRate) / analyser.fftSize;
-		} finally {
-			await ctx.close();
-		}
-	});
 
 const near = (hz: number) => (heard: number) => Math.abs(heard - hz) < 20;
 
@@ -52,20 +28,16 @@ async function openMenu(page: Page) {
 }
 
 for (const FILM of FILMS) {
-	test(`${FILM}: a film whose default soundtrack cannot be decoded plays on the others, and says so`, async ({
+	test(`${FILM}: a film whose default soundtrack must be converted plays it, and offers the others`, async ({
 		page
 	}) => {
 		const { errors } = await openHost(page, FILM);
 		await until(
 			() => snapshot(page),
-			(s) => s.tier === 'direct',
-			{ what: 'the film to be accepted, not refused', timeout: 45_000 }
+			(s) => s.tier === 'transcode',
+			{ what: 'the E-AC-3 default to be converted, not left out', timeout: 45_000 }
 		);
-
-		// Named, with its codec, beside the film it is missing from.
-		const note = page.getByTestId('host-note');
-		await expect(note).toContainText('"English" (E-AC-3)');
-		await expect(note).toContainText('left out');
+		await expect(page.getByTestId('host-note')).not.toContainText('left out');
 
 		// The host plays it through its own origin, where the choice is.
 		await until(
@@ -74,13 +46,13 @@ for (const FILM of FILMS) {
 			{ what: "the host's player to start on the default soundtrack", timeout: 30_000 }
 		);
 		await page.getByTestId('play').click();
-		await until(() => heardHz(page), near(SPANISH_HZ), {
-			what: 'the host to hear the Spanish soundtrack',
+		await until(() => heardHz(page), near(ENGLISH_HZ), {
+			what: 'the host to hear the converted English soundtrack',
 			timeout: 30_000
 		});
 
 		await openMenu(page);
-		await expect(options(page)).toHaveText([SPANISH, COMMENTARY]);
+		await expect(options(page)).toHaveText([ENGLISH, SPANISH, COMMENTARY]);
 		await expect(options(page).first()).toHaveAttribute('aria-checked', 'true');
 
 		// By keyboard: the menu opens on the choice in force, and Escape gives the
@@ -95,11 +67,12 @@ for (const FILM of FILMS) {
 		await page.keyboard.press('Enter');
 		await expect(options(page).first()).toBeFocused();
 		await page.keyboard.press('ArrowDown');
+		await page.keyboard.press('ArrowDown');
 		await page.keyboard.press('Enter');
 		await expect(page.getByTestId('soundtrack-menu')).toBeHidden();
 		await until(
 			() => snapshot(page),
-			(s) => s.soundtrack === 1,
+			(s) => s.soundtrack === 2,
 			{ what: 'the host to switch to the commentary', timeout: 30_000 }
 		);
 		await until(() => heardHz(page), near(COMMENTARY_HZ), {
@@ -107,7 +80,7 @@ for (const FILM of FILMS) {
 			timeout: 30_000
 		});
 		await openMenu(page);
-		await expect(options(page).nth(1)).toHaveAttribute('aria-checked', 'true');
+		await expect(options(page).nth(2)).toHaveAttribute('aria-checked', 'true');
 		expect(errors, 'host page errors').toEqual([]);
 	});
 
@@ -130,19 +103,20 @@ for (const FILM of FILMS) {
 			{ what: 'the guest to lock onto the host clock', timeout: 30_000 }
 		);
 
-		await until(() => heardHz(guest), near(SPANISH_HZ), {
-			what: 'the guest to hear the Spanish soundtrack',
+		await until(() => heardHz(guest), near(ENGLISH_HZ), {
+			what: 'the guest to hear the converted English soundtrack',
 			timeout: 30_000
 		});
 
+		// From a converted soundtrack to one that streams untouched.
 		await openMenu(guest);
-		await expect(options(guest)).toHaveText([SPANISH, COMMENTARY]);
-		await options(guest).nth(1).click();
+		await expect(options(guest)).toHaveText([ENGLISH, SPANISH, COMMENTARY]);
+		await options(guest).nth(2).click();
 		await expect(guest.getByTestId('soundtrack-menu')).toBeHidden();
 
 		await until(
 			() => snapshot(guest),
-			(s) => s.soundtrack === 1,
+			(s) => s.soundtrack === 2,
 			{ what: 'the guest to switch to the commentary', timeout: 30_000 }
 		);
 		await until(() => heardHz(guest), near(COMMENTARY_HZ), {
@@ -151,7 +125,7 @@ for (const FILM of FILMS) {
 		});
 		// Sound is the viewer's own business: the host heard nothing change.
 		expect((await snapshot(page)).soundtrack).toBe(0);
-		expect(near(SPANISH_HZ)(await heardHz(page)), 'the host still hears Spanish').toBe(true);
+		expect(near(ENGLISH_HZ)(await heardHz(page)), 'the host still hears English').toBe(true);
 
 		// And the film went on through the switch: same room, same moment, no stall.
 		const at = await videoTime(guest);
@@ -168,3 +142,38 @@ for (const FILM of FILMS) {
 		expect(errors, 'guest page errors').toEqual([]);
 	});
 }
+
+/**
+ * A default soundtrack nothing here can decode (DTS) is left out rather than
+ * refusing the film: it plays on the one that works, and the host is told which
+ * is missing.
+ */
+test('a film whose default soundtrack cannot be decoded plays on the other, and says so', async ({
+	page
+}) => {
+	const { errors } = await openHost(page, 'dts-default.mkv');
+	await until(
+		() => snapshot(page),
+		(s) => s.tier === 'direct',
+		{ what: 'the film to be accepted, not refused', timeout: 45_000 }
+	);
+
+	// Named, with its codec, beside the film it is missing from.
+	const note = page.getByTestId('host-note');
+	await expect(note).toContainText('"English" (DTS)');
+	await expect(note).toContainText('left out');
+
+	await until(
+		() => snapshot(page),
+		(s) => s.soundtrack === 0,
+		{ what: "the host's player to start on the soundtrack that plays", timeout: 30_000 }
+	);
+	await page.getByTestId('play').click();
+	await until(() => heardHz(page), near(SPANISH_HZ), {
+		what: 'the host to hear the Spanish soundtrack',
+		timeout: 30_000
+	});
+	// One soundtrack left, so there is nothing to choose between.
+	await expect(page.getByTestId('soundtrack-button')).toBeHidden();
+	expect(errors, 'host page errors').toEqual([]);
+});

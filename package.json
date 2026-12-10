@@ -42,9 +42,11 @@
 	},
 	"type": "module",
 	"dependencies": {
+		"@mediabunny/aac-encoder": "1.66.7",
+		"@mediabunny/ac3": "1.66.7",
 		"@trystero-p2p/core": "0.25.3",
 		"@trystero-p2p/mqtt": "0.25.3",
-		"mediabunny": "^1.66.6",
+		"mediabunny": "1.66.7",
 		"mp4-muxer": "^5.2.2",
 		"mp4box": "^2.4.1",
 		"shaka-player": "^5.2.1",

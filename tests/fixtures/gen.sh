@@ -88,11 +88,40 @@ echo "==> moov-at-end.mp4 - exercises the tail-read path"
 ffmpeg -y -loglevel error $(src_video 30 1280x720 30) $(src_audio 30) \
 	$h264_common -c:a aac -b:a 128k moov-at-end.mp4
 
-echo "==> ac3-audio.mp4 - browsers cannot decode AC-3"
-# Common in MP4s remuxed from MKV. The audio has to be transcoded.
+echo "==> ac3-audio.mp4 - AC-3, which no browser plays, converted to AAC"
+# Common in MP4s remuxed from MKV. Decoded by @mediabunny/ac3, then encoded to AAC.
 # shellcheck disable=SC2046
 ffmpeg -y -loglevel error $(src_video 30 1280x720 30) $(src_audio 30) \
 	$h264_common -c:a ac3 -b:a 192k -strict -2 ac3-audio.mp4
+
+echo "==> eac3-audio.mp4 - E-AC-3 (Dolby Digital Plus), what streaming-service remuxes carry"
+# Also converted to AAC. One channel, so the fold-down is not what is under test.
+# shellcheck disable=SC2046
+ffmpeg -y -loglevel error $(src_video 20 640x360 24) $(src_audio 20) \
+	-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 48 -keyint_min 48 -sc_threshold 0 -crf 38 \
+	-c:a eac3 -b:a 96k -movflags +faststart eac3-audio.mp4
+
+echo "==> eac3-5.1.mkv - 5.1 E-AC-3 in Matroska, the usual shape of a film rip"
+# A different tone per channel (L 440, R 660, C 550, LFE 60, Ls 880, Rs 990),
+# so the fold-down to stereo is audible as a chord, not a single note.
+# shellcheck disable=SC2046
+ffmpeg -y -loglevel error $(src_video 20 640x360 24) \
+	-f lavfi -i "sine=frequency=440:sample_rate=48000:duration=20" \
+	-f lavfi -i "sine=frequency=660:sample_rate=48000:duration=20" \
+	-f lavfi -i "sine=frequency=550:sample_rate=48000:duration=20" \
+	-f lavfi -i "sine=frequency=60:sample_rate=48000:duration=20" \
+	-f lavfi -i "sine=frequency=880:sample_rate=48000:duration=20" \
+	-f lavfi -i "sine=frequency=990:sample_rate=48000:duration=20" \
+	-filter_complex "[1:a][2:a][3:a][4:a][5:a][6:a]join=inputs=6:channel_layout=5.1[a]" \
+	-map 0:v -map "[a]" \
+	-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 48 -keyint_min 48 -sc_threshold 0 -crf 38 \
+	-c:a eac3 -b:a 192k eac3-5.1.mkv
+
+echo "==> dts-audio.mkv - DTS, which nothing here decodes, so it is refused"
+# shellcheck disable=SC2046
+ffmpeg -y -loglevel error $(src_video 10 640x360 24) $(src_audio 10) \
+	-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 48 -keyint_min 48 -sc_threshold 0 -crf 40 \
+	-c:a dca -strict -2 -b:a 320k dts-audio.mkv
 
 echo "==> no-audio.mp4"
 # shellcheck disable=SC2046
@@ -194,6 +223,20 @@ echo "==> multi-audio.mkv - the same soundtracks as multi-audio.mp4, in Matroska
 ffmpeg -y -loglevel error -i multi-audio.mp4 -map 0 -c copy \
 	-metadata:s:a:0 title=English -metadata:s:a:2 "title=Director's commentary" \
 	multi-audio.mkv
+
+echo "==> dts-default.mkv - a DTS default soundtrack that is left out, and an AAC one that plays"
+# Nothing here decodes DTS, so the film plays on the Spanish track (660 Hz) and
+# the host is told the English one (440 Hz) is missing.
+# shellcheck disable=SC2046
+ffmpeg -y -loglevel error $(src_video 20 640x360 24) \
+	-f lavfi -i "sine=frequency=440:sample_rate=48000:duration=20" \
+	-f lavfi -i "sine=frequency=660:sample_rate=48000:duration=20" \
+	-map 0:v -map 1:a -map 2:a \
+	-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 48 -keyint_min 48 -sc_threshold 0 -crf 40 \
+	-c:a:0 dca -strict -2 -b:a:0 320k -c:a:1 aac -b:a:1 48k \
+	-metadata:s:a:0 language=eng -metadata:s:a:0 title=English -metadata:s:a:1 language=spa \
+	-disposition:a:0 default -disposition:a:1 0 \
+	dts-default.mkv
 
 if [[ "${1:-}" == "--large" ]]; then
 	echo "==> large-2gb.mp4 (gitignored, slow) - 30 minutes of 1080p for the scale tests"

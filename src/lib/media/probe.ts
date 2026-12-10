@@ -14,6 +14,7 @@ import {
 	trackTitle
 } from '$lib/media/soundtracks';
 import { probeMatroska } from '$lib/media/matroska/source';
+import { resolveAacEncoder, resolveAudioDecoder } from '$lib/media/audio-codecs';
 import type {
 	AudioTrackInfo,
 	Capabilities,
@@ -117,12 +118,14 @@ export async function detectCapabilities(): Promise<Capabilities> {
 		typeof AudioDecoder !== 'undefined' &&
 		typeof AudioEncoder !== 'undefined';
 
-	const [videoDecode, videoEncode, audioDecode, audioEncode] = await Promise.all([
+	const [videoDecode, videoEncode, audioDecode, audioEncoder] = await Promise.all([
 		webCodecs ? isSupported(() => VideoDecoder.isConfigSupported(VIDEO_DECODE_PROBE)) : false,
 		webCodecs ? isSupported(() => VideoEncoder.isConfigSupported(VIDEO_ENCODE_PROBE)) : false,
 		webCodecs ? isSupported(() => AudioDecoder.isConfigSupported(AUDIO_DECODE_PROBE)) : false,
-		webCodecs ? isSupported(() => AudioEncoder.isConfigSupported(AUDIO_ENCODE_PROBE)) : false
+		// WebCodecs or not: where the browser has no AAC encoder, a WebAssembly one stands in.
+		resolveAacEncoder([AUDIO_ENCODE_PROBE])
 	]);
+	const audioEncode = audioEncoder !== null;
 
 	return {
 		mediaSource: typeSupportChecker('MediaSource') !== null,
@@ -438,15 +441,14 @@ async function isDecodable(info: TrackInfo): Promise<boolean> {
 			})
 		);
 	}
-	if (typeof AudioDecoder === 'undefined') return false;
-	return isSupported(() =>
-		AudioDecoder.isConfigSupported({
-			codec: info.codec,
-			sampleRate: info.sampleRate || AUDIO_ENCODE_PROBE.sampleRate,
-			numberOfChannels: info.channels || AUDIO_ENCODE_PROBE.numberOfChannels,
-			description: info.description
-		})
-	);
+	// AC-3 and E-AC-3 decode in WebAssembly where WebCodecs cannot (audio-codecs.ts).
+	const decoder = await resolveAudioDecoder({
+		codec: info.codec,
+		sampleRate: info.sampleRate || AUDIO_ENCODE_PROBE.sampleRate,
+		numberOfChannels: info.channels || AUDIO_ENCODE_PROBE.numberOfChannels,
+		description: info.description
+	});
+	return decoder !== null;
 }
 
 /** MPEG-4 object type indications (ISO 14496-1). */
@@ -540,7 +542,8 @@ type Verdict = { action: TrackAction; reason: string | null };
  * `reason` is set only when the track is unrecoverable, and names the cause:
  * no WebCodecs, no decoder, or no encoder. WebCodecs draws on the same
  * decoders MSE does, so a file can be 'transcode' on one machine and 'reject'
- * on the next.
+ * on the next. Audio is the exception for AC-3 and E-AC-3, which decode in
+ * WebAssembly everywhere.
  */
 async function classifyTrack(
 	info: TrackInfo,
@@ -554,7 +557,9 @@ async function classifyTrack(
 	const label = codecLabel(info.codec);
 	const target = kind === 'video' ? 'H.264' : 'AAC';
 
-	if (!caps.webCodecs) {
+	// Audio can be converted without WebCodecs: both of its WebAssembly coders
+	// stand in where the browser has none.
+	if (kind === 'video' && !caps.webCodecs) {
 		return {
 			action: 'none',
 			reason: `The ${subject} is ${label}, which this browser cannot play, and this browser has no WebCodecs support, so there is nothing here that can convert it to ${target}.`

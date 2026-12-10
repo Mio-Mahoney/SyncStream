@@ -59,7 +59,7 @@ These are the things that are easy to break without noticing.
 | 2   | 854x480    | 0.9 Mbps      | encoded                                                    |
 | 3   | 640x360    | 0.4 Mbps      | encoded                                                    |
 
-Encoded rungs are H.264, because it is the codec with hardware encode nearly everywhere and the host is encoding in real time while also watching. There is one audio representation; it is AAC, transcoded if the source audio is something browsers cannot decode. Encoding runs in a worker so it cannot stall the host's own playback.
+Encoded rungs are H.264, because it is the codec with hardware encode nearly everywhere and the host is encoding in real time while also watching. Each soundtrack is one audio representation, passed through if the browser plays it and otherwise converted to AAC. The conversion uses WebCodecs where it can; AC-3 and E-AC-3, which no browser decodes, go through a WebAssembly decoder (`@mediabunny/ac3`), and a browser with no AAC encoder gets a WebAssembly one (`@mediabunny/aac-encoder`). Both are loaded only when a film needs them (`media/audio-codecs.ts`). Encoding runs in a worker so it cannot stall the host's own playback.
 
 ## Rendezvous and trust
 

@@ -364,3 +364,29 @@ export const inviteLink = (page: Page): Promise<string> =>
 		btn.click();
 		return navigator.clipboard.readText();
 	});
+
+/**
+ * The loudest frequency coming out of the page's <video>, in Hz. The oracle
+ * for "this is the soundtrack being heard", which the player's own idea of
+ * its active track is not: it is what the element actually plays.
+ */
+export const heardHz = (page: Page): Promise<number> =>
+	page.evaluate(async () => {
+		const video = document.querySelector('video') as HTMLVideoElement & {
+			captureStream(): MediaStream;
+		};
+		const ctx = new AudioContext();
+		try {
+			const analyser = ctx.createAnalyser();
+			analyser.fftSize = 8192;
+			ctx.createMediaStreamSource(video.captureStream()).connect(analyser);
+			await new Promise((r) => setTimeout(r, 500));
+			const bins = new Float32Array(analyser.frequencyBinCount);
+			analyser.getFloatFrequencyData(bins);
+			let loudest = 1;
+			for (let i = 1; i < bins.length; i++) if (bins[i] > bins[loudest]) loudest = i;
+			return (loudest * ctx.sampleRate) / analyser.fftSize;
+		} finally {
+			await ctx.close();
+		}
+	});

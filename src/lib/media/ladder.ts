@@ -22,6 +22,7 @@ import type {
 	EncodeResponse,
 	VideoJobSpec
 } from './worker/encode.worker';
+import { resolveAacEncoder, resolveAudioDecoder, type CodecImpl } from './audio-codecs';
 
 /** The part of source.ts the ladder consumes: rep 0's bytes are the transcoder's only input. */
 export type LadderSource = {
@@ -124,8 +125,8 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 	const configs = new Map<number, VideoEncoderConfig>();
 	let videoDecoderConfig: VideoDecoderConfig | null = null;
 	/** Per soundtrack that needs converting, once this browser has said it can. */
-	const audioDecoderConfigs = new Map<number, AudioDecoderConfig>();
-	const audioEncoderConfigs = new Map<number, AudioEncoderConfig>();
+	const audioDecoderConfigs = new Map<number, { config: AudioDecoderConfig; impl: CodecImpl }>();
+	const audioEncoderConfigs = new Map<number, { config: AudioEncoderConfig; impl: CodecImpl }>();
 
 	let rungs: number[] = [NATIVE_REP];
 	const listeners = new Set<(rungs: number[]) => void>();
@@ -138,6 +139,10 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 	/* ------------------------------------------------------------ capability - */
 
 	async function resolveConfigs(): Promise<void> {
+		await Promise.all([resolveVideoConfigs(), resolveAudioConfigs()]);
+	}
+
+	async function resolveVideoConfigs(): Promise<void> {
 		if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined') return;
 
 		if (video) {
@@ -158,20 +163,21 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 				}
 			}
 		}
+	}
 
-		if (typeof AudioEncoder === 'undefined') return;
+	/** WebCodecs where the browser has it, WebAssembly otherwise (audio-codecs.ts). */
+	async function resolveAudioConfigs(): Promise<void> {
 		for (const [repId, soundtrack] of soundtracks.entries()) {
 			if (soundtrack.action !== 'transcode') continue;
 			const audio = soundtrack.info;
-			const dec: AudioDecoderConfig = {
+			const dec = await resolveAudioDecoder({
 				codec: audio.codec,
 				description: audio.description,
 				numberOfChannels: audio.channels,
 				sampleRate: audio.sampleRate
-			};
-			const decSupport = await AudioDecoder.isConfigSupported(dec).catch(() => null);
-			if (!decSupport?.supported) continue;
-			audioDecoderConfigs.set(repId, decSupport.config ?? dec);
+			});
+			if (!dec) continue;
+			audioDecoderConfigs.set(repId, dec);
 			const enc = await resolveAudioConfig(audio);
 			if (enc) audioEncoderConfigs.set(repId, enc);
 		}
@@ -447,7 +453,13 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 		const encoder = audioEncoderConfigs.get(repId);
 		const decoder = audioDecoderConfigs.get(repId);
 		if (!encoder || !decoder) throw new Error(audioUnavailableReason(repId));
-		return { kind: 'audio', encoder, decoder };
+		return {
+			kind: 'audio',
+			encoder: encoder.config,
+			encoderImpl: encoder.impl,
+			decoder: decoder.config,
+			decoderImpl: decoder.impl
+		};
 	}
 
 	function audioUnavailableReason(repId: number): string {
@@ -554,9 +566,9 @@ export function createLadder(source: LadderSource, probe: ProbeResult, lastSegId
 				track: 'audio',
 				codec: 'mp4a.40.2',
 				mimeType: 'audio/mp4',
-				bandwidth: enc.bitrate ?? 128_000,
-				audioChannels: enc.numberOfChannels,
-				audioSampleRate: enc.sampleRate
+				bandwidth: enc.config.bitrate ?? 128_000,
+				audioChannels: enc.config.numberOfChannels,
+				audioSampleRate: enc.config.sampleRate
 			};
 		}
 
@@ -659,21 +671,20 @@ async function resolveVideoConfig(
 	return null;
 }
 
-async function resolveAudioConfig(audio: AudioTrackInfo): Promise<AudioEncoderConfig | null> {
+async function resolveAudioConfig(
+	audio: AudioTrackInfo
+): Promise<{ config: AudioEncoderConfig; impl: CodecImpl } | null> {
 	// Windows' AAC encoder is stereo-only, so a 5.1 source has to fold down. The
 	// worker downmixes to whatever wins here.
-	const candidates = [...new Set([audio.channels, 2, 1])].filter((c) => c >= 1);
-	for (const numberOfChannels of candidates) {
-		const cfg: AudioEncoderConfig = {
+	const channels = [...new Set([audio.channels, 2, 1])].filter((c) => c >= 1);
+	return resolveAacEncoder(
+		channels.map((numberOfChannels) => ({
 			codec: 'mp4a.40.2',
 			sampleRate: audio.sampleRate,
 			numberOfChannels,
 			bitrate: aacBitrate(numberOfChannels)
-		};
-		const support = await AudioEncoder.isConfigSupported(cfg).catch(() => null);
-		if (support?.supported) return support.config ?? cfg;
-	}
-	return null;
+		}))
+	);
 }
 
 /** Audio is never re-encoded for bitrate, so this is a quality floor. */

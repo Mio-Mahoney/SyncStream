@@ -10,6 +10,7 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { createFile, Log, MP4BoxBuffer, type Sample } from 'mp4box';
 import type { Track } from '$lib/protocol/control';
+import type { CodecImpl } from '$lib/media/audio-codecs';
 
 /** AAC-LC codes exactly 1024 samples per frame. The audio grid below depends on it. */
 export const AAC_FRAME_SAMPLES = 1024;
@@ -35,7 +36,11 @@ export type VideoJobSpec = {
 export type AudioJobSpec = {
 	kind: 'audio';
 	encoder: AudioEncoderConfig;
+	/** 'wasm' where the browser has no AAC encoder (audio-codecs.ts). */
+	encoderImpl: CodecImpl;
 	decoder: AudioDecoderConfig;
+	/** 'wasm' for AC-3 and E-AC-3, which WebCodecs does not decode. */
+	decoderImpl: CodecImpl;
 };
 
 export type JobSpec = VideoJobSpec | AudioJobSpec;
@@ -305,23 +310,111 @@ async function transcodeAudio(
 	const frames = gridEnd - gridStart;
 	if (frames <= 0) throw new Error('audio segment is shorter than one AAC frame');
 
-	const errors: Error[] = [];
-	let srcChannels = 0;
-	let planes: Float32Array<ArrayBuffer> | null = null;
+	const window = new PcmWindow(gridStart, frames, rate);
+	if (spec.decoderImpl === 'wasm') {
+		await decodeWithWasm(req, segs, gridEnd, window);
+	} else {
+		await decodeWithWebCodecs(samples, timescale, spec.decoder, gridEnd, window);
+	}
+	const planes = window.planes;
+	const srcChannels = window.channels;
+	if (!planes) throw new Error('audio decoder produced no data');
 
+	const outChannels = spec.encoder.numberOfChannels;
+	const mixed = downmix(planes, srcChannels, outChannels, frames);
+
+	const muxer = new Muxer({
+		target: new ArrayBufferTarget(),
+		audio: { codec: 'aac', numberOfChannels: outChannels, sampleRate: rate },
+		fastStart: 'fragmented',
+		firstTimestampBehavior: 'offset',
+		minFragmentDuration: NO_FRAGMENT_SPLIT_SEC
+	});
+	const mux: AacSink = (data, timestampUs, durationUs, meta) =>
+		muxer.addAudioChunkRaw(data, 'key', timestampUs, durationUs, meta);
+
+	if (spec.encoderImpl === 'wasm') {
+		await encodeWithWasm(mixed, spec.encoder, gridStart, frames, mux);
+	} else {
+		await encodeWithWebCodecs(mixed, spec.encoder, gridStart, frames, mux);
+	}
+
+	muxer.finalize();
+	const parts = splitInitAndMedia(new Uint8Array(muxer.target.buffer));
+	patchBaseMediaDecodeTime(parts.seg, gridStart);
+	return parts;
+}
+
+/**
+ * The decoded audio of one segment's grid window, planar, at the encoder's
+ * rate. Sized on the first delivery, which says how many channels there are.
+ */
+class PcmWindow {
+	planes: Float32Array<ArrayBuffer> | null = null;
+	channels = 0;
+
+	constructor(
+		readonly gridStart: number,
+		readonly frames: number,
+		readonly rate: number
+	) {}
+
+	/**
+	 * Copies the part of one decoded chunk that lands inside the window. `at` is
+	 * the chunk's first frame on the global sample grid. Both decoders' outputs
+	 * (WebCodecs AudioData, Mediabunny AudioSample) copy out the same way.
+	 */
+	add(data: DecodedPcm, at: number): void {
+		if (data.sampleRate !== this.rate) {
+			throw new Error(
+				`decoder emitted ${data.sampleRate} Hz but the encoder is configured for ${this.rate} Hz; no resampler exists in this path`
+			);
+		}
+		if (!this.planes) {
+			this.channels = data.numberOfChannels;
+			this.planes = new Float32Array(this.channels * this.frames);
+		}
+		const { planes, channels, frames, gridStart } = this;
+		const from = Math.max(gridStart, at);
+		const to = Math.min(gridStart + frames, at + data.numberOfFrames);
+		if (to <= from) return;
+		const frameOffset = from - at;
+		const frameCount = to - from;
+		const dst = from - gridStart;
+		for (let ch = 0; ch < Math.min(channels, data.numberOfChannels); ch++) {
+			data.copyTo(planes.subarray(ch * frames + dst, ch * frames + dst + frameCount), {
+				planeIndex: ch,
+				format: 'f32-planar',
+				frameOffset,
+				frameCount
+			});
+		}
+	}
+}
+
+type DecodedPcm = {
+	sampleRate: number;
+	numberOfChannels: number;
+	numberOfFrames: number;
+	copyTo(
+		destination: Float32Array,
+		options: { planeIndex: number; format: 'f32-planar'; frameOffset: number; frameCount: number }
+	): void;
+};
+
+async function decodeWithWebCodecs(
+	samples: Sample[],
+	timescale: number,
+	config: AudioDecoderConfig,
+	gridEnd: number,
+	window: PcmWindow
+): Promise<void> {
+	const rate = window.rate;
+	const errors: Error[] = [];
 	const decoder = new AudioDecoder({
 		output: (data) => {
 			try {
-				if (data.sampleRate !== rate) {
-					throw new Error(
-						`decoder emitted ${data.sampleRate} Hz but the encoder is configured for ${rate} Hz; no resampler exists in this path`
-					);
-				}
-				if (!planes) {
-					srcChannels = data.numberOfChannels;
-					planes = new Float32Array(srcChannels * frames);
-				}
-				collect(data, planes, srcChannels, frames, gridStart, rate);
+				window.add(data, Math.round((data.timestamp * rate) / 1e6));
 			} catch (err) {
 				errors.push(asError(err));
 			} finally {
@@ -330,7 +423,7 @@ async function transcodeAudio(
 		},
 		error: (err) => errors.push(asError(err))
 	});
-	decoder.configure(spec.decoder);
+	decoder.configure(config);
 
 	try {
 		for (const s of samples) {
@@ -352,39 +445,75 @@ async function transcodeAudio(
 		if (decoder.state !== 'closed') decoder.close();
 	}
 	if (errors.length > 0) throw errors[0];
-	if (!planes) throw new Error('audio decoder produced no data');
+}
 
-	const outChannels = spec.encoder.numberOfChannels;
-	const mixed = downmix(planes, srcChannels, outChannels, frames);
-
-	const muxer = new Muxer({
-		target: new ArrayBufferTarget(),
-		audio: { codec: 'aac', numberOfChannels: outChannels, sampleRate: rate },
-		fastStart: 'fragmented',
-		firstTimestampBehavior: 'offset',
-		minFragmentDuration: NO_FRAGMENT_SPLIT_SEC
+/**
+ * AC-3 and E-AC-3, through @mediabunny/ac3. Mediabunny drives its decoders
+ * only from an Input it demuxes itself, so it reads the same init and segments
+ * mp4box did; with no edit list in rep 0's init (source.ts withoutEditList),
+ * both read the same timestamps.
+ */
+async function decodeWithWasm(
+	req: EncodeRequest,
+	segs: Uint8Array[],
+	gridEnd: number,
+	window: PcmWindow
+): Promise<void> {
+	const mb = await wasmDecoders();
+	const input = new mb.Input({
+		source: new mb.BufferSource(concat([req.init, ...segs])),
+		formats: [mb.MP4]
 	});
+	try {
+		const track = await input.getPrimaryAudioTrack();
+		if (!track) throw new Error("rep 0's init segment declares no audio track");
+		if (!(await track.canDecode())) {
+			throw new Error(`no WebAssembly decoder for ${track.codec ?? 'this codec'}`);
+		}
+		const sink = new mb.AudioSampleSink(track);
+		for await (const sample of sink.samples(undefined, gridEnd / window.rate)) {
+			try {
+				window.add(sample, Math.round(sample.timestamp * window.rate));
+			} finally {
+				sample.close();
+			}
+		}
+	} finally {
+		input.dispose();
+	}
+}
 
+/** One encoded AAC frame, timed in microseconds, on its way to the muxer. */
+type AacSink = (
+	data: Uint8Array,
+	timestampUs: number,
+	durationUs: number,
+	meta: EncodedAudioChunkMetadata | undefined
+) => void;
+
+async function encodeWithWebCodecs(
+	mixed: Float32Array<ArrayBuffer>,
+	config: AudioEncoderConfig,
+	gridStart: number,
+	frames: number,
+	mux: AacSink
+): Promise<void> {
+	const rate = config.sampleRate;
+	const errors: Error[] = [];
 	const frameDurUs = Math.round((AAC_FRAME_SAMPLES * 1e6) / rate);
 	const encoder = new AudioEncoder({
 		output: (chunk, meta) => {
 			try {
 				const data = new Uint8Array(chunk.byteLength);
 				chunk.copyTo(data);
-				muxer.addAudioChunkRaw(
-					data,
-					chunk.type,
-					chunk.timestamp,
-					chunk.duration ?? frameDurUs,
-					meta
-				);
+				mux(data, chunk.timestamp, chunk.duration ?? frameDurUs, meta);
 			} catch (err) {
 				errors.push(asError(err));
 			}
 		},
 		error: (err) => errors.push(asError(err))
 	});
-	encoder.configure(spec.encoder);
+	encoder.configure(config);
 
 	// One AudioData starting exactly on the grid: the encoder blocks it into
 	// 1024-sample frames from that offset, which is what puts the output frames
@@ -392,7 +521,7 @@ async function transcodeAudio(
 	const input = new AudioData({
 		format: 'f32-planar',
 		sampleRate: rate,
-		numberOfChannels: outChannels,
+		numberOfChannels: config.numberOfChannels,
 		numberOfFrames: frames,
 		timestamp: toMicros(gridStart, rate),
 		data: mixed
@@ -405,37 +534,116 @@ async function transcodeAudio(
 		if (encoder.state !== 'closed') encoder.close();
 	}
 	if (errors.length > 0) throw errors[0];
-
-	muxer.finalize();
-	const parts = splitInitAndMedia(new Uint8Array(muxer.target.buffer));
-	patchBaseMediaDecodeTime(parts.seg, gridStart);
-	return parts;
 }
 
-/** Copies the part of `data` that lands inside the segment's grid window. */
-function collect(
-	data: AudioData,
-	planes: Float32Array<ArrayBuffer>,
-	channels: number,
-	frames: number,
+/**
+ * Through @mediabunny/aac-encoder, where the browser has no AAC encoder.
+ * Mediabunny hands out a custom encoder's frames only from inside an Output,
+ * so this runs one whose muxed bytes are discarded and keeps the frames as the
+ * encoder emits them.
+ *
+ * FFmpeg's encoder opens with a priming frame, timed one frame before its
+ * input. It is dropped, which leaves exactly the frames of the grid window,
+ * each at its own time, as WebCodecs' encoders deliver them.
+ */
+async function encodeWithWasm(
+	mixed: Float32Array<ArrayBuffer>,
+	config: AudioEncoderConfig,
 	gridStart: number,
-	rate: number
-): void {
-	const at = Math.round((data.timestamp * rate) / 1e6);
-	const from = Math.max(gridStart, at);
-	const to = Math.min(gridStart + frames, at + data.numberOfFrames);
-	if (to <= from) return;
-	const frameOffset = from - at;
-	const frameCount = to - from;
-	const dst = from - gridStart;
-	for (let ch = 0; ch < channels; ch++) {
-		data.copyTo(planes.subarray(ch * frames + dst, ch * frames + dst + frameCount), {
-			planeIndex: ch,
-			format: 'f32-planar',
-			frameOffset,
-			frameCount
-		});
+	frames: number,
+	mux: AacSink
+): Promise<void> {
+	const mb = await wasmAacEncoder();
+	const rate = config.sampleRate;
+	const encoded: { packet: EncodedPacket; meta: EncodedAudioChunkMetadata | undefined }[] = [];
+	const output = new mb.Output({
+		format: new mb.Mp4OutputFormat({ fastStart: 'fragmented' }),
+		target: new mb.NullTarget()
+	});
+	const source = new mb.AudioSampleSource({
+		codec: 'aac',
+		bitrate: new mb.Quality(config.bitrate ?? 128_000),
+		onEncodedPacket: (packet, meta) => {
+			encoded.push({ packet, meta });
+		}
+	});
+	output.addAudioTrack(source);
+	await output.start();
+	const input = new mb.AudioSample({
+		format: 'f32-planar',
+		sampleRate: rate,
+		numberOfChannels: config.numberOfChannels,
+		timestamp: gridStart / rate,
+		data: mixed
+	});
+	try {
+		await source.add(input);
+		await output.finalize();
+	} catch (err) {
+		await output.cancel().catch(() => {});
+		throw err;
+	} finally {
+		input.close();
 	}
+
+	// The decoder config rides on the first frame, which is the priming one.
+	let meta: EncodedAudioChunkMetadata | undefined;
+	let kept = 0;
+	for (const e of encoded) {
+		meta ??= e.meta;
+		const at = Math.round(e.packet.timestamp * rate);
+		if (at < gridStart || at >= gridStart + frames) continue;
+		mux(e.packet.data, toMicros(at, rate), toMicros(AAC_FRAME_SAMPLES, rate), meta);
+		meta = undefined;
+		kept++;
+	}
+	if (kept === 0) throw new Error('the AAC encoder produced no frames');
+}
+
+/* ----------------------------------------------------------- wasm coders --- */
+
+type Mediabunny = typeof import('mediabunny');
+type EncodedPacket = InstanceType<Mediabunny['EncodedPacket']>;
+
+let decoders: Promise<Mediabunny> | null = null;
+let aacEncoder: Promise<Mediabunny> | null = null;
+
+/**
+ * Loaded on first use: the AC-3 build is a few hundred kilobytes, and most
+ * films never need it. Registering is global to this worker, and Mediabunny
+ * then picks it for any codec WebCodecs lacks.
+ */
+function wasmDecoders(): Promise<Mediabunny> {
+	decoders ??= Promise.all([import('mediabunny'), import('@mediabunny/ac3')]).then(([mb, ac3]) => {
+		ac3.registerAc3Decoder();
+		return mb;
+	});
+	return decoders;
+}
+
+/**
+ * Registered only by a job that the ladder found no native AAC encoder for.
+ * Mediabunny prefers a registered encoder over the browser's own, so it must
+ * never be registered where the browser has one.
+ */
+function wasmAacEncoder(): Promise<Mediabunny> {
+	aacEncoder ??= Promise.all([import('mediabunny'), import('@mediabunny/aac-encoder')]).then(
+		([mb, aac]) => {
+			aac.registerAacEncoder();
+			return mb;
+		}
+	);
+	return aacEncoder;
+}
+
+function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+	const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.byteLength;
+	}
+	return out;
 }
 
 /**
