@@ -8,13 +8,21 @@
 </script>
 
 <!-- Overlaid on the player, not beside it, so it still shows in fullscreen. -->
-<div class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
+<div
+	class="lights-up pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4"
+>
 	<div
-		class="flex max-h-full items-center gap-3 overflow-y-auto rounded bg-vanilla-500 px-4 py-3 shadow-lg"
+		class="flex max-h-full items-center gap-3 overflow-y-auto rounded-xl border border-amber/35 bg-panel/95 px-5 py-4 text-ink shadow-[0_16px_48px_-12px_rgb(0_0_0/0.7)]"
 		role="status"
 		data-testid="paused-by"
 	>
-		<svg class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+		<!-- A pause glyph, not a spinner: nothing is being worked on. -->
+		<svg
+			class="h-4 w-4 shrink-0 text-amber"
+			viewBox="0 0 16 16"
+			fill="currentColor"
+			aria-hidden="true"
+		>
 			<rect x="4" y="3" width="3" height="10" rx="1" />
 			<rect x="9" y="3" width="3" height="10" rx="1" />
 		</svg>

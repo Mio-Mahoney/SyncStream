@@ -3,13 +3,12 @@
 	let { title, testid }: { title: string; testid: string } = $props();
 </script>
 
-<!-- The tooltip keeps the full name. min-w-0 because truncate needs a flex child that shrinks. -->
-<p
-	class="mt-3 min-w-0 truncate text-sm text-moonstone-800"
-	{title}
-	data-testid={testid}
-	data-title={title}
->
-	<span class="text-moonstone-700">Now playing</span>
-	<b class="ml-1 font-medium text-moonstone-900">{title}</b>
-</p>
+<!-- The tooltip keeps the full name; two lines before it truncates. -->
+<div class="min-w-0" {title} data-testid={testid} data-title={title}>
+	<p class="label">Now playing</p>
+	<p
+		class="mt-1.5 line-clamp-2 text-[17px] leading-snug font-semibold tracking-tight break-words text-ink"
+	>
+		{title}
+	</p>
+</div>

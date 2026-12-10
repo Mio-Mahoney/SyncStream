@@ -35,37 +35,94 @@
 	} = $props();
 </script>
 
-<NowPlaying {title} testid="host-now-playing" />
+<!-- What is on, beside the only way off it. -->
+<section class="flex flex-col gap-3">
+	<NowPlaying {title} testid="host-now-playing" />
+	{#if note}
+		<p class="text-sm text-mute" data-testid="host-note">{note}</p>
+	{/if}
+	<button
+		type="button"
+		class="btn btn-secondary self-start"
+		onclick={onToggleChanging}
+		aria-expanded={changing}
+		data-testid="change-video"
+	>
+		{changing ? 'Keep this video' : 'Change video'}
+	</button>
+</section>
 
-{#if note}
-	<p class="mt-3 text-sm text-moonstone-800" data-testid="host-note">{note}</p>
-{/if}
+<section class="flex flex-col gap-3">
+	<Presence
+		names={guests.map((g) => g.name)}
+		people={[{ name, note: 'you · host' }, ...guests.map((g) => ({ name: g.name }))]}
+		testid="guests"
+	/>
+	<NameTag {name} {onRename} testid="host-name" />
+</section>
 
-<div class="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-	<div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-		<Presence names={guests.map((g) => g.name)} testid="guests" />
-		<NameTag {name} {onRename} testid="host-name" />
-	</div>
+<section class="flex flex-col gap-3">
+	<h2 class="label">Invite</h2>
+	{#if shareUrl}
+		<CopyLink {shareUrl} variant="compact" label="Copy invite link" />
+	{/if}
+</section>
 
-	<div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-moonstone-800">
-		<label class="flex cursor-pointer items-center gap-2">
-			<input type="checkbox" checked={barrierEnabled} onchange={onToggleBarrier} />
-			Pause when someone falls behind
-		</label>
-		<button
-			type="button"
-			class="rounded border border-moonstone-400 px-3 py-1 transition hover:border-moonstone-500 hover:bg-white/80 focus-visible:ring-2 focus-visible:ring-moonstone-500 focus-visible:outline-none"
-			onclick={onToggleChanging}
-			aria-expanded={changing}
-			data-testid="change-video"
-		>
-			{changing ? 'Keep this video' : 'Change video'}
-		</button>
-		<!-- min-w-0 so the link field a refused copy reveals shrinks instead of widening the bar. -->
-		<div class="min-w-0">
-			{#if shareUrl}
-				<CopyLink {shareUrl} variant="compact" label="Copy invite link" />
-			{/if}
-		</div>
-	</div>
-</div>
+<section class="flex flex-col gap-3 border-t border-line pt-5">
+	<label class="flex cursor-pointer items-start justify-between gap-4 text-sm">
+		<span>
+			<span class="block font-medium text-ink">Pause when someone falls behind</span>
+			<span class="mt-0.5 block text-mute">Everyone waits while their connection catches up.</span>
+		</span>
+		<input
+			type="checkbox"
+			role="switch"
+			class="switch mt-0.5"
+			checked={barrierEnabled}
+			onchange={onToggleBarrier}
+		/>
+	</label>
+</section>
+
+<style>
+	/** A native checkbox drawn as a switch: same keyboard and form behaviour. */
+	.switch {
+		appearance: none;
+		flex-shrink: 0;
+		position: relative;
+		width: 2.25rem;
+		height: 1.25rem;
+		border-radius: 9999px;
+		background: rgb(var(--raised));
+		box-shadow: inset 0 0 0 1px rgb(var(--line));
+		cursor: pointer;
+		transition: background-color 150ms;
+	}
+	.switch::after {
+		content: '';
+		position: absolute;
+		top: 3px;
+		left: 3px;
+		width: 14px;
+		height: 14px;
+		border-radius: 9999px;
+		background: rgb(var(--mute));
+		transition:
+			transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+			background-color 150ms;
+	}
+	.switch:checked {
+		background: rgb(var(--amber));
+		box-shadow: none;
+	}
+	.switch:checked::after {
+		transform: translateX(1rem);
+		background: rgb(var(--amber-ink));
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.switch,
+		.switch::after {
+			transition: none;
+		}
+	}
+</style>

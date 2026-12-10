@@ -430,6 +430,24 @@
 		if (!changing) unplayable = null;
 	}
 
+	/**
+	 * House lights. While the film runs and nothing needs explaining, the room's
+	 * chrome dims so the picture is the brightest thing on screen; the moment it
+	 * stops for any reason, or the host opens the picker, the lights come back up.
+	 * Hovering or tabbing into the chrome brings it up too (see the style block),
+	 * so nothing is ever out of reach, only out of the way.
+	 */
+	const lightsDown = $derived(
+		ready && playing && !changing && waitingOn.length === 0 && !waitingOnYou
+	);
+
+	/**
+	 * The room panel beside the film. A host has one from the moment the room is
+	 * open (the invite is the first thing worth doing); a guest has one once there
+	 * is a film, since before that the waiting room already says everything.
+	 */
+	const showAside = $derived((isHost && opened && !phase) || (!isHost && ready));
+
 	function toggleBarrier() {
 		barrierEnabled = !barrierEnabled;
 		host?.barrier.setEnabled(barrierEnabled);
@@ -465,189 +483,236 @@
 	<DebugOverlay />
 {/if}
 
-<main class="flex min-h-screen flex-col items-center px-4 py-6 font-sans">
-	{#if codeNamesARoom}
-		<header class="mb-4 flex w-full max-w-5xl items-center gap-4">
-			<div>
-				<span class="text-sm text-moonstone-800">Room</span>
-				<b class="ml-2 font-mono text-2xl tracking-[0.2em]" data-testid="room-code">{shownCode}</b>
-			</div>
-		</header>
-	{/if}
+<!-- `data-lights`: down while a film plays uninterrupted, up for everything else. -->
+<div
+	class="room flex min-h-dvh flex-col lg:h-dvh"
+	data-lights={lightsDown ? 'down' : 'up'}
+	data-stopped={ready && !playing}
+>
+	<header class="chrome flex h-14 shrink-0 items-center gap-4 bg-velvet px-4 sm:px-6">
+		<span class="text-lg font-extrabold tracking-tight">SyncStream</span>
+		<!-- Only once the code names a room: a host's code is a guess until the announce clears. -->
+		{#if codeNamesARoom}
+			<span class="flex items-center gap-2 text-sm text-ink/70">
+				<span class="hidden sm:inline">Room</span>
+				<b
+					class="rounded-md border border-ink/25 px-2.5 py-1 text-[15px] font-semibold tracking-[0.28em] text-ink tabular-nums"
+					data-testid="room-code">{shownCode}</b
+				>
+			</span>
+		{/if}
+	</header>
 
-	{#if error}
-		<p
-			class="mb-4 max-w-2xl rounded bg-tangerine-100 px-4 py-3 text-tangerine-900"
-			role="alert"
-			data-testid="error"
-		>
-			{error}
-		</p>
-	{/if}
-
-	<!-- Stays mounted after a rejection, so the host can offer another file. -->
-	{#if isHost && opened && !ready}
-		<InvitePanel {shareUrl} {guests} {name} onRename={rename} />
-		<FilePicker
-			{onFile}
-			{onLink}
-			onReject={(fault) => (unplayable = fault)}
-			busy={reading}
-			rejected={unplayable}
-		/>
-	{/if}
-
-	{#if phase}
-		<WaitingRoom
-			{phase}
-			code={shownCode}
-			address={page.url.host}
-			{hostName}
-			attempts={rendezvousFailure?.attempts ?? []}
-			cause={rendezvousFailure instanceof UnreachableError ? rendezvousFailure.cause : 'timeout'}
-			reason={unplayable}
-			others={company.guests}
-			onRetry={retryRendezvous}
-			{name}
-			onRename={isHost ? undefined : rename}
-		/>
-	{/if}
-
-	<!--
-		Capped to the window height so the rows under the player stay in view, and a
-		flex column so the cap shrinks the film rather than them. 6rem is the header
-		(2rem plus its 1rem margin) and the page's 1.5rem of padding at each end.
-	-->
-	<div class="flex max-h-[calc(100dvh-6rem)] w-full max-w-5xl flex-col" class:hidden={!ready}>
-		<div
-			bind:this={player}
-			class="player relative flex min-h-0 flex-col overflow-hidden rounded bg-black"
-		>
-			<!-- min-h-0 lets the film shrink under the cap; object-contain keeps its aspect ratio. -->
-			<video
-				bind:this={video}
-				ontimeupdate={onTimeUpdate}
-				onloadedmetadata={syncDuration}
-				ondurationchange={syncDuration}
-				onplay={syncPlayState}
-				onpause={syncPlayState}
-				onended={syncPlayState}
-				class="min-h-0 w-full bg-black object-contain"
-				data-testid="video"
-				playsinline
-			></video>
-
-			<PlayerControls
-				{video}
-				container={player}
-				{ready}
-				{playing}
-				{currentTime}
-				{duration}
-				onToggle={togglePlay}
-				onSeek={seek}
-				{soundtracks}
-				onSoundtrack={(label) => (host ?? guest)?.selectSoundtrack(label)}
-			/>
-
-			<!--
-				Notices sit inside the player because it is the fullscreen element. One at
-				a time, the barrier's first. `waitingOn` excludes the reader, hence
-				`waitingOnYou`; `pausedBy` is the last person to pause, so it needs `!playing`.
-			-->
-			{#if sourceFault && (waitingOn.length || waitingOnYou)}
-				<!-- The barrier is holding the film, and the link is why. -->
-				<SourceNotice host={isHost} />
-			{:else if waitingOn.length || waitingOnYou}
-				<BarrierNotice on={waitingOn} you={waitingOnYou} {started} />
-			{:else if !playing && pausedBy && !pausedByYou}
-				<PausedNotice by={pausedBy} />
+	<div
+		class="flex min-h-0 flex-1 flex-col lg:grid lg:overflow-hidden {showAside
+			? 'lg:grid-cols-[minmax(0,1fr)_20rem]'
+			: 'lg:grid-cols-1'}"
+	>
+		<main class="flex min-w-0 flex-col items-center p-4 sm:p-5 lg:overflow-y-auto">
+			{#if error}
+				<p
+					class="mb-4 w-full max-w-2xl rounded-lg border border-danger-line bg-danger-surface px-4 py-3 text-ink"
+					role="alert"
+					data-testid="error"
+				>
+					{error}
+				</p>
 			{/if}
-		</div>
 
-		<!--
-			The rows below are gated on `ready`, not on this block's `hidden`: the block
-			stays mounted so the <video> survives, which would leave them in the DOM
-			while the waiting room is showing.
-		-->
-		{#if !isHost && ready}
-			<NowPlaying title={film} testid="guest-now-playing" />
-			<div class="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-				<Presence names={room} reader="guest" testid="company" />
-				<NameTag {name} onRename={rename} testid="guest-name" />
-			</div>
-		{/if}
+			<!-- Stays mounted after a rejection, so the host can offer another file. -->
+			{#if isHost && opened && !ready}
+				<FilePicker
+					{onFile}
+					{onLink}
+					onReject={(fault) => (unplayable = fault)}
+					busy={reading}
+					rejected={unplayable}
+				/>
+			{/if}
 
-		{#if ready && switchFailed}
-			<div class="mt-3">
-				<FaultNotice
-					fault={switchFailed.fault}
-					lead="Couldn't switch to {switchFailed.title}. This video keeps playing."
-					tone="note"
-					testid="switch-failed"
+			{#if phase}
+				<WaitingRoom
+					{phase}
+					code={shownCode}
+					address={page.url.host}
+					{hostName}
+					attempts={rendezvousFailure?.attempts ?? []}
+					cause={rendezvousFailure instanceof UnreachableError
+						? rendezvousFailure.cause
+						: 'timeout'}
+					reason={unplayable}
+					others={company.guests}
+					onRetry={retryRendezvous}
+					{name}
+					onRename={isHost ? undefined : rename}
 				/>
-			</div>
-		{/if}
-		{#if ready && sourceFault}
-			<div class="mt-3">
-				<FaultNotice
-					fault={sourceFault}
-					lead={isHost
-						? 'The link this video is streaming from has stopped working. It plays until what has already loaded runs out.'
-						: "The host's link to this video has stopped working. It plays until what has already loaded runs out."}
-					testid="source-fault"
-				/>
-			</div>
-		{/if}
-		{#if isHost && ready}
-			{#each cannotPlay as c (c.peerId)}
-				<div class="mt-3">
-					<FaultNotice
-						fault={c.fault}
-						lead="{c.name}'s browser can't play this video, so the room isn't waiting for them."
-						tone="note"
-						testid="cannot-play"
+			{/if}
+
+			<!-- Capped to the window, the cap landing on the film. Stays mounted so the <video> survives. -->
+			<div class="flex max-h-[calc(100dvh-6rem)] w-full max-w-6xl flex-col" class:hidden={!ready}>
+				<div
+					bind:this={player}
+					class="player relative flex min-h-0 flex-col overflow-hidden rounded-xl bg-black shadow-[0_24px_60px_-20px_rgb(0_0_0/0.8)]"
+				>
+					<video
+						bind:this={video}
+						ontimeupdate={onTimeUpdate}
+						onloadedmetadata={syncDuration}
+						ondurationchange={syncDuration}
+						onplay={syncPlayState}
+						onpause={syncPlayState}
+						onended={syncPlayState}
+						class="min-h-0 w-full bg-black object-contain"
+						data-testid="video"
+						playsinline
+					></video>
+
+					<PlayerControls
+						{video}
+						container={player}
+						{ready}
+						{playing}
+						{currentTime}
+						{duration}
+						onToggle={togglePlay}
+						onSeek={seek}
+						{soundtracks}
+						onSoundtrack={(label) => (host ?? guest)?.selectSoundtrack(label)}
 					/>
-				</div>
-			{/each}
-		{/if}
 
-		{#if isHost && ready}
-			<HostBar
-				{shareUrl}
-				{guests}
-				{name}
-				onRename={rename}
-				title={film}
-				note={[converting, leftOut].filter(Boolean).join(' ')}
-				{barrierEnabled}
-				onToggleBarrier={toggleBarrier}
-				{changing}
-				onToggleChanging={toggleChanging}
-			/>
+					<!--
+						Inside the player, the fullscreen element. One notice at a time, the
+						barrier's first. `waitingOn` excludes the reader, hence `waitingOnYou`.
+					-->
+					{#if sourceFault && (waitingOn.length || waitingOnYou)}
+						<!-- The barrier is holding the film, and the link is why. -->
+						<SourceNotice host={isHost} />
+					{:else if waitingOn.length || waitingOnYou}
+						<BarrierNotice on={waitingOn} you={waitingOnYou} {started} />
+					{:else if !playing && pausedBy && !pausedByYou}
+						<PausedNotice by={pausedBy} />
+					{/if}
+				</div>
+			</div>
+		</main>
+
+		{#if showAside}
+			<!-- The room beside the film; under it on a narrow window. -->
+			<aside
+				class="chrome rail flex flex-1 flex-col gap-6 border-t border-line bg-rail p-5 lg:overflow-y-auto lg:border-t-0 lg:border-l"
+				data-testid="room-panel"
+			>
+				{#if isHost && !ready}
+					<InvitePanel {shareUrl} {guests} {name} onRename={rename} />
+				{:else if isHost}
+					<HostBar
+						{shareUrl}
+						{guests}
+						{name}
+						onRename={rename}
+						title={film}
+						note={[converting, leftOut].filter(Boolean).join(' ')}
+						{barrierEnabled}
+						onToggleBarrier={toggleBarrier}
+						{changing}
+						onToggleChanging={toggleChanging}
+					/>
+					<!-- Beside the film, so it keeps playing. `onSource` closes this on success. -->
+					{#if changing}
+						<div bind:this={changePicker} class="-mt-2">
+							<FilePicker
+								size="compact"
+								{onFile}
+								{onLink}
+								onReject={(fault) => (unplayable = fault)}
+								busy={reading}
+								rejected={unplayable}
+							/>
+						</div>
+					{/if}
+				{:else}
+					<NowPlaying title={film} testid="guest-now-playing" />
+					<section class="flex flex-col gap-3">
+						<Presence
+							names={room}
+							people={[
+								...(company.host ? [{ name: company.host, note: 'host' }] : []),
+								...company.guests.map((g) => ({ name: g })),
+								{ name, note: 'you' }
+							]}
+							reader="guest"
+							testid="company"
+						/>
+						<NameTag {name} onRename={rename} testid="guest-name" />
+					</section>
+				{/if}
+
+				<!-- Beside the film, not over it: the film is still running. -->
+				{#if ready && switchFailed}
+					<FaultNotice
+						fault={switchFailed.fault}
+						lead="Couldn't switch to {switchFailed.title}. This video keeps playing."
+						tone="note"
+						testid="switch-failed"
+					/>
+				{/if}
+				{#if ready && sourceFault}
+					<FaultNotice
+						fault={sourceFault}
+						lead={isHost
+							? 'The link this video is streaming from has stopped working. It plays until what has already loaded runs out.'
+							: "The host's link to this video has stopped working. It plays until what has already loaded runs out."}
+						testid="source-fault"
+					/>
+				{/if}
+				{#if isHost && ready}
+					{#each cannotPlay as c (c.peerId)}
+						<FaultNotice
+							fault={c.fault}
+							lead="{c.name}'s browser can't play this video, so the room isn't waiting for them."
+							tone="note"
+							testid="cannot-play"
+						/>
+					{/each}
+				{/if}
+			</aside>
 		{/if}
 	</div>
-
-	<!--
-		Below the player, so the current film keeps playing meanwhile. `onSource`
-		closes it once a new film is accepted; a rejected one leaves it open.
-	-->
-	{#if isHost && ready && changing}
-		<div bind:this={changePicker} class="mt-6 flex w-full flex-col items-center">
-			<FilePicker
-				{onFile}
-				{onLink}
-				onReject={(fault) => (unplayable = fault)}
-				busy={reading}
-				rejected={unplayable}
-			/>
-		</div>
-	{/if}
-</main>
+</div>
 
 <style>
 	/* Fullscreen is on the wrapper, not the video. The control bar leaves the flow there, so the film grows to fill the screen. */
 	.player:fullscreen video {
 		flex: 1;
+	}
+
+	/**
+	 * House lights down: the chrome steps back while the film plays. It comes
+	 * straight back under the pointer or the keyboard, so it is dimmed, never
+	 * hidden, and nothing in it ever needs a second gesture to reach.
+	 */
+	.chrome {
+		transition:
+			filter 600ms cubic-bezier(0.16, 1, 0.3, 1),
+			background-color 600ms cubic-bezier(0.16, 1, 0.3, 1),
+			box-shadow 600ms cubic-bezier(0.16, 1, 0.3, 1);
+	}
+	.room[data-lights='down'] .chrome:not(:hover):not(:focus-within) {
+		/* Value, not opacity or saturation: the band stays velvet and the rail's
+		   text stays above 4.5:1, it is only the room that got darker. */
+		filter: brightness(0.75);
+	}
+	/* And up again when the film stops: the band brightens with the picture. */
+	.room[data-stopped='true'] .rail {
+		background-image: linear-gradient(rgb(var(--amber) / 0.08), transparent 16rem);
+	}
+	.room[data-stopped='true'] header.chrome {
+		background-color: rgb(var(--velvet-hi));
+		box-shadow: 0 8px 32px -8px rgb(var(--amber) / 0.25);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.chrome {
+			transition: none;
+		}
 	}
 </style>

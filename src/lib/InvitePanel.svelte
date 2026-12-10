@@ -19,24 +19,22 @@
 	} = $props();
 </script>
 
-<section
-	class="mb-4 w-full max-w-xl rounded-xl border border-moonstone-200 bg-white/70 p-6"
-	data-testid="invite-panel"
->
-	<h2 class="text-lg font-medium">Invite people</h2>
-	<p class="mt-1 text-sm text-moonstone-800">
-		Send this link. It opens the room straight away, with no code to type. It works now - they can
-		arrive while you pick a video.
-	</p>
-
-	<div class="mt-4">
+<div class="flex flex-col gap-6" data-testid="invite-panel">
+	<section class="flex flex-col gap-3">
+		<h2 class="text-lg font-semibold tracking-tight">Invite people</h2>
+		<p class="text-sm text-mute">
+			Send this link. It opens the room straight away, and it works now, so people can arrive while
+			you pick a video.
+		</p>
 		<CopyLink {shareUrl} />
-	</div>
+	</section>
 
-	<div
-		class="mt-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-moonstone-100 pt-4"
-	>
-		<Presence names={guests.map((g) => g.name)} testid="invite-guests" />
+	<section class="flex flex-col gap-3 border-t border-line pt-5">
+		<Presence
+			names={guests.map((g) => g.name)}
+			people={[{ name, note: 'you · host' }, ...guests.map((g) => ({ name: g.name }))]}
+			testid="invite-guests"
+		/>
 		<NameTag {name} {onRename} testid="host-name" />
-	</div>
-</section>
+	</section>
+</div>

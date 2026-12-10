@@ -7,15 +7,16 @@
 	/** A `relay` candidate is a connection that needed TURN; host and srflx ones did not. */
 	const candidateColor = $derived(
 		stats.candidateType === 'relay'
-			? 'text-tangerine-300'
+			? 'text-amber'
 			: stats.candidateType === 'unknown'
 				? 'text-white/50'
-				: 'text-moonstone-300'
+				: 'text-white'
 	);
 </script>
 
+<!-- Read-only, so it never takes a click meant for the room panel under it. -->
 <div
-	class="fixed top-2 right-2 z-50 w-[22rem] max-w-[calc(100vw-1rem)] rounded bg-black/85 p-3 font-mono text-[11px] leading-5 text-white shadow-lg"
+	class="pointer-events-none fixed top-2 right-2 z-50 w-[22rem] max-w-[calc(100vw-1rem)] rounded bg-black/85 p-3 font-mono text-[11px] leading-5 text-white shadow-lg"
 	data-testid="debug-overlay"
 >
 	<div class="mb-1 flex justify-between border-b border-white/20 pb-1">
@@ -43,7 +44,7 @@
 		<dd>{stats.clockOffset.toFixed(0)}ms</dd>
 
 		<dt class="text-white/60">drift</dt>
-		<dd class={Math.abs(stats.drift) > 0.1 ? 'text-tangerine-300' : ''}>
+		<dd class={Math.abs(stats.drift) > 0.1 ? 'text-amber' : ''}>
 			{(stats.drift * 1000).toFixed(0)}ms
 		</dd>
 
@@ -64,7 +65,7 @@
 	</dl>
 
 	{#if stats.waitingOn.length}
-		<div class="mt-1 border-t border-white/20 pt-1 text-tangerine-300">
+		<div class="mt-1 border-t border-white/20 pt-1 text-amber">
 			waiting on {stats.waitingOn.join(', ')}
 		</div>
 	{/if}

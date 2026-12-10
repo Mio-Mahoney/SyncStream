@@ -20,29 +20,37 @@
 </script>
 
 <!-- Over the player so it shows in fullscreen. pointer-events-none keeps the controls usable. -->
-<div class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
+<div
+	class="lights-up pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4"
+>
 	<div
-		class="flex max-h-full items-start gap-3 overflow-y-auto rounded bg-vanilla-500 px-4 py-3 shadow-lg"
+		class="flex max-h-full items-start gap-3 overflow-y-auto rounded-xl border border-amber/35 bg-panel/95 px-5 py-4 text-ink shadow-[0_16px_48px_-12px_rgb(0_0_0/0.7)]"
 		role="status"
 		data-testid="waiting"
 		data-you={you}
 		data-started={started}
 	>
 		{#if started}
-			<svg class="mt-1 h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+			<!-- A pause glyph, not a spinner: the room is stopped, not working. -->
+			<svg
+				class="mt-1 h-4 w-4 shrink-0 text-amber"
+				viewBox="0 0 16 16"
+				fill="currentColor"
+				aria-hidden="true"
+			>
 				<rect x="4" y="3" width="3" height="10" rx="1" />
 				<rect x="9" y="3" width="3" height="10" rx="1" />
 			</svg>
 		{:else}
 			<div
-				class="mt-0.5 h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-moonstone-200 border-t-tangerine-500"
+				class="mt-0.5 h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-line border-t-amber"
 				aria-hidden="true"
 			></div>
 		{/if}
 		<div>
 			<p>{message}</p>
 			{#if you}
-				<p class="mt-1 text-sm text-moonstone-800" data-testid="waiting-you">
+				<p class="mt-1 text-sm text-mute" data-testid="waiting-you">
 					{#if started}
 						Your connection fell behind. The film starts again on its own once it catches up - you
 						don't need to do anything.
