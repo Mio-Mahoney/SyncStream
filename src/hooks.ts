@@ -3,35 +3,17 @@ import { resolve } from '$app/paths';
 import { parseRoomCode, roomParam } from '$lib/rendezvous/codes';
 
 /**
- * Serves the room page at the invite link's address, `/?room=K7M4PQ`.
- *
- * The invite is a query on the root rather than `/room/K7M4PQ` because of what
- * a static host answers for each. The root is a real file and comes back 200.
- * A room path is no file at all: GitHub Pages can only hand back the 404.html
- * shell for it, and does so with a 404 status. A browser boots the app from
- * that body regardless, but the crawler building a preview card for a pasted
- * link stops at the status and shows nothing - and the invite is the one link
- * this product exists to have pasted.
- *
- * A reroute, not a redirect from the landing page. Redirecting would load the
- * landing page first and then the room, which is work in front of a guest's
- * first frame, and would move them onto the room path, where a reload is back
- * to a 404 response. Rerouted, the address never changes: the room page reads
- * the code as its `[id]` param exactly as it does on a room path, and both the
- * first load and every reload are the root file.
- *
- * `/room/[id]` itself is untouched, and nothing in the app navigates to it any
- * more: it is there for the links sent before this, which still open.
+ * Serves the room page at `/?room=K7M4PQ`. On GitHub Pages a room path is the
+ * 404.html shell with a 404 status, which preview crawlers won't render; the
+ * root is a real file. A reroute keeps the address, so reloads work too.
+ * `/room/[id]` still opens for older links.
  */
 export const reroute: Reroute = ({ url }) => {
 	const raw = roomParam(url.searchParams);
 	// An empty `?room=` names no room; let the landing page have it.
 	if (!raw || !isRoot(url.pathname)) return;
-	// Never the raw value. A URL collapses `.` and `..` wherever they appear in
-	// a path, so those two would walk out of the room route - to no page and to
-	// the landing page - and no escaping survives that. Anything that is not a
-	// code goes in as one fixed stand-in, which the room page reads as it would
-	// any other broken code: it is the page that knows how to say so.
+	// Never the raw value: `.` and `..` would collapse out of the route, so
+	// anything that is not a code becomes a fixed broken one.
 	return resolve('/room/[id]', { id: parseRoomCode(raw) ?? NOT_A_CODE });
 };
 

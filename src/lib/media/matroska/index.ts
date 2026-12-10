@@ -1,21 +1,7 @@
 /**
- * The part of a Matroska (.mkv / .webm) file the segment grid is planned from:
- * the timestamp scale, the track numbers, and the Cues.
- *
- * Why this exists beside Mediabunny, which reads the rest of the file: the
- * origin has to know every keyframe time before the first guest asks for
- * anything, because the static MPD lists the whole segment timeline up front
- * (types.ts TrackIndex). An MP4 carries that in its moov. A Matroska file
- * carries it in its Cues, a compact index near the start or end of the file,
- * and Mediabunny keeps its parse of them private. Asking Mediabunny for every
- * keyframe instead reads every cluster, which is the whole film: the one thing
- * the origin exists not to do.
- *
- * So this module reads only the EBML header, the SeekHead, Info, Tracks and
- * Cues, by byte range, and nothing else. It is deliberately small and knows
- * nothing about blocks, lacing or codecs; those stay in Mediabunny.
- *
- * Pure apart from the `read` callback, so the unit tier runs it against bytes.
+ * Reads only the EBML header, SeekHead, Info, Tracks and Cues of a Matroska
+ * file, by byte range. The MPD needs every keyframe up front, Mediabunny keeps
+ * its Cues parse private, and asking it for keyframes reads the whole file.
  */
 
 import type { ByteSource } from '$lib/media/bytes';

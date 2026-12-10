@@ -1,14 +1,7 @@
 <script lang="ts">
 	/**
-	 * "What should we call you?", asked of a guest the first time they arrive.
-	 *
-	 * Asked, not required: the room is already connecting behind this, and the
-	 * film already loading, under the guest's fallback name (identity.ts). The
-	 * answer goes out as a rename, so a guest who takes their time costs the
-	 * room nothing, and one who skips is the Guest NNN this app always had.
-	 *
-	 * A native modal <dialog> for the focus trap, the backdrop and Escape, which
-	 * it raises as `cancel` and this treats as a skip.
+	 * Asks a new guest their name. Optional: the room connects meanwhile under the
+	 * fallback name, and Escape (the dialog's `cancel`) counts as a skip.
 	 */
 
 	import { NAME_MAX, normalizeName } from '$lib/identity';

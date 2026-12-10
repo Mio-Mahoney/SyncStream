@@ -1,35 +1,10 @@
 /**
- * Matroska and WebM (.mkv, .webm) as rep 0: the same CMAF segments source.ts
- * cuts from an MP4, so nothing downstream (the manifest, the ladder, the mesh,
- * Shaka) can tell which kind of file the host opened, or whether it is on the
- * host's disk or behind a link.
+ * Matroska and WebM as rep 0: the same CMAF segments source.ts cuts from an MP4.
+ * index.ts reads the Cues for the segment grid; Mediabunny reads blocks and
+ * writes each segment as one moof+mdat. Segment N is a pure function of N.
  *
- * The split of work:
- *
- *  - index.ts reads the Cues, the keyframe index Matroska keeps near the
- *    start or end of the file, so the whole segment grid is known before the
- *    first request, exactly as an MP4's moov gives it to source.ts.
- *  - Mediabunny reads blocks: lacing, block groups, header stripping, codec
- *    private data and the WebCodecs decoder config it implies. That is the
- *    part of Matroska with the long tail of real-world shapes, and it is a
- *    maintained library's job rather than ours.
- *  - Mediabunny's CMAF writer packages each segment's packets as one
- *    moof+mdat, with the sample entry (avcC, hvcC, dOps, dac3, ...) MSE needs.
- *
- * The rules source.ts follows hold here too. The file is read by byte range
- * and never whole: one segment is the cue-to-cue span of clusters, read when
- * asked for. Segment N is a pure function of N, so a cache miss regenerates
- * the bytes a hit served (the mesh relies on that). Video cuts at keyframes,
- * and every soundtrack cuts at the same instants.
- *
- * Timestamps. Matroska stores presentation times only; Mediabunny's writer
- * derives decode times from them per segment (the sorted presentation times,
- * in decode order), which is the CMAF convention and puts each segment's
- * tfdt at its first presentation time. A file whose first timestamps are
- * negative (Matroska's CodecDelay, which ffmpeg writes for AAC and Opus
- * priming) is shifted forward by `shift` so every decode time is
- * non-negative, and the manifest's presentationTimeOffset takes the shift
- * back out, so the film still starts at zero.
+ * Matroska stores presentation times only. Negative leading timestamps
+ * (CodecDelay) are shifted by `shift`, and presentationTimeOffset undoes it.
  */
 
 import type {

@@ -1,12 +1,6 @@
 /**
- * Renders `static/og.png`, the card a messenger shows when a SyncStream link is
- * pasted into it (see the og: tags in src/app.html).
- *
- * Committed, and this is its source: drawn in HTML from the app's own colour
- * tokens and typeface (src/app.css) and words (src/lib/copy.ts), so it can be
- * redrawn when any of them change. Run with `bun run og`; the build must not
- * need a browser. 1200x630 is what large-card previews are cropped from, and
- * the content keeps clear of the edges for clients that crop toward a square.
+ * Renders static/og.png, the link-preview card, from the app's tokens, font
+ * and copy. Run with `bun run og`. 1200x630 with margin for square crops.
  */
 
 import { chromium } from '@playwright/test';
