@@ -91,7 +91,7 @@
 					bind:value={link}
 					oninput={onInput}
 					onkeydown={(e) => e.key === 'Enter' && join()}
-					placeholder="https://…/room/K7M4PQ#k=…"
+					placeholder="https://…/?room=K7M4PQ#k=…"
 					aria-label="Invite link"
 					aria-invalid={error ? 'true' : undefined}
 					autocapitalize="off"

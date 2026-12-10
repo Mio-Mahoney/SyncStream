@@ -50,6 +50,14 @@ describe('room codes and keys', () => {
 		expect(linkLacksKey('https://host.example/watch')).toBe(false);
 	});
 
+	test('an invite on the root address yields the room the same way', () => {
+		const secret = generateRoomSecret();
+		const link = `https://host.example/SyncStream/?room=K7M4PQ&s=nostr#k=${secret}`;
+		expect(roomFromLink(link)).toEqual({ code: 'K7M4PQ', secret });
+		expect(roomFromLink('https://host.example/?room=K7M4PQ&s=nostr')).toBeNull();
+		expect(linkLacksKey('https://host.example/?room=K7M4PQ&s=nostr')).toBe(true);
+	});
+
 	test('a link whose path is not a code is not salvaged into one', () => {
 		expect(roomFromLink('https://x/room/K7M4PQX#k=' + generateRoomSecret())).toBeNull();
 		expect(roomFromLink('https://x/room/%ZZ#k=' + generateRoomSecret())).toBeNull();
