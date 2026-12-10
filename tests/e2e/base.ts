@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+
 /**
  * The base path the suite runs the app under. Non-empty by default, matching
  * the Pages deploy, because a wrong `base` only shows when it is not empty.
@@ -6,6 +8,13 @@
  */
 export const BASE = process.env.BASE_PATH ?? '/SyncStream';
 
+/** The origin the suite's build is told it deploys to, so og:image is absolute. Nothing is served from it. */
+export const ORIGIN = 'https://syncstream.test';
+
+/** The build tree, for claims about what a static host would actually be handed. */
+export const BUILD = fileURLToPath(new URL('../../build', import.meta.url));
+
+/** An app-relative path, prefixed with the base the app is served under. */
 export const appPath = (path: string): string => `${BASE}${path}`;
 
 /**

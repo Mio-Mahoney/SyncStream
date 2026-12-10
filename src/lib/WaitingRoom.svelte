@@ -1,12 +1,13 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { CODE_LENGTH } from '$lib/rendezvous/codes';
 	import type { Phase } from '$lib/room/phase';
 	import type { UnreachableCause } from '$lib/rendezvous/room';
 	import type { Fault } from '$lib/protocol/control';
 	import FaultNotice from '$lib/FaultNotice.svelte';
+	import DeadEndActions from '$lib/DeadEndActions.svelte';
 	import NameTag from '$lib/NameTag.svelte';
 	import Presence from '$lib/Presence.svelte';
+	import StatusCard from '$lib/StatusCard.svelte';
 
 	/**
 	 * The screen for a room with no video on it: every wait and dead end, for guest
@@ -63,13 +64,7 @@
 	const showOthers = $derived((phase === 'found' || phase === 'rejected') && others.length > 0);
 </script>
 
-<section
-	class="w-full text-center {waiting
-		? 'flex max-w-6xl flex-col items-center justify-center rounded-xl border border-line bg-black/50 px-6 py-14 sm:aspect-video sm:max-h-[calc(100dvh-6rem)]'
-		: 'mt-6 max-w-md rounded-2xl border border-line bg-panel p-8 shadow-[0_24px_60px_-24px_rgb(0_0_0/0.7)] sm:mt-16'}"
-	data-testid="waiting-room"
-	data-phase={phase}
->
+<StatusCard variant={waiting ? 'screen' : 'card'} data-testid="waiting-room" data-phase={phase}>
 	{#if phase === 'searching' || phase === 'found' || phase === 'rejected' || phase === 'opening' || phase === 'hostless'}
 		<!-- `rejected` is a wait too: it resolves on its own when the host picks again. -->
 		<div
@@ -215,12 +210,14 @@
 
 	{#if phase === 'failed' || phase === 'unreachable' || phase === 'hostless' || phase === 'ended' || phase === 'invalid' || phase === 'nokey' || phase === 'unopened'}
 		<!-- Retry only where a second attempt can differ: a slow host, a different relay. -->
-		<div class="mt-7 flex justify-center gap-3">
-			{#if phase === 'failed' || phase === 'unreachable' || phase === 'hostless' || phase === 'unopened'}
-				<button onclick={onRetry} class="btn btn-primary" data-testid="retry">Try again</button>
-			{/if}
-			<a href={resolve('/')} class="btn btn-secondary" data-testid="go-home">Back to start</a>
-		</div>
+		<DeadEndActions
+			retry={phase === 'failed' ||
+			phase === 'unreachable' ||
+			phase === 'hostless' ||
+			phase === 'unopened'
+				? { label: 'Try again', testid: 'retry', onclick: onRetry }
+				: undefined}
+		/>
 	{/if}
 
 	{#if canBeNamed && onRename}
@@ -254,4 +251,4 @@
 			</ul>
 		</details>
 	{/if}
-</section>
+</StatusCard>

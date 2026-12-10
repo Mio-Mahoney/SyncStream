@@ -10,7 +10,7 @@ import {
 	until,
 	videoTime
 } from './helpers';
-import { appPath } from './base';
+import { appPath, BASE } from './base';
 
 /** The waiting-room screens: what a guest or host sees when there is no video on screen. */
 
@@ -72,6 +72,105 @@ test('a host without a key in their address is given one, and the invite link ca
 		/^#k=[A-Z2-9]{16}$/
 	);
 	await expect(page.getByTestId('invite-link')).toHaveValue(/#k=[A-Z2-9]{16}$/);
+});
+
+test('an invite link opens the room at its own address, and survives a reload', async ({
+	page
+}) => {
+	// The address the host sends (src/hooks.ts): the code in the query, on the
+	// root. Served in place, since the root is the address a static host answers
+	// with a 200, on the first load and every reload.
+	const invite = appPath(`/?room=K7M4PQ&s=local#k=ABCDEFGHJKLMNPQR`);
+	await page.goto(invite);
+
+	const waiting = page.getByTestId('waiting-room');
+	await expect(waiting).toHaveAttribute('data-phase', 'searching');
+	await expect(page.getByTestId('room-code')).toHaveText('K7M4PQ');
+	const { pathname, search } = new URL(page.url());
+	expect(pathname + search, 'the guest stays on the invite address').toBe(invite.split('#')[0]);
+
+	await page.reload();
+	await expect(waiting).toHaveAttribute('data-phase', 'searching');
+	await expect(page.getByTestId('room-code')).toHaveText('K7M4PQ');
+});
+
+test('an invite link with a broken code says so too', async ({ page }) => {
+	// Including one that would be extra path segments if it were pasted into the
+	// room path unescaped: it must still reach the page that explains itself.
+	await page.goto(appPath('/?room=bad/code-nonsense'));
+
+	await expect(page.getByTestId('waiting-room')).toHaveAttribute('data-phase', 'invalid');
+	await expect(page.getByTestId('waiting-title')).toHaveText("That link isn't a room");
+
+	await page.getByTestId('go-home').click();
+	await expect(page.getByRole('heading', { name: 'SyncStream' })).toBeVisible();
+});
+
+for (const dots of ['.', '..']) {
+	test(`an invite whose code is "${dots}" is a broken link, not a different page`, async ({
+		page
+	}) => {
+		// A URL collapses dot segments, so carried into the room path as-is these
+		// would climb out of it.
+		await page.goto(appPath(`/?room=${dots}`));
+
+		await expect(page.getByTestId('waiting-room')).toHaveAttribute('data-phase', 'invalid');
+		await expect(page.getByTestId('waiting-title')).toHaveText("That link isn't a room");
+	});
+}
+
+// The root as hosts and messengers rewrite it. Each is the same file to the
+// host, so each has to be the same room to the guest.
+const ROOT_SPELLINGS = ['/index.html', ...(BASE ? [''] : [])];
+for (const root of ROOT_SPELLINGS) {
+	test(`an invite on "${BASE}${root}" opens the room like one on the root`, async ({ page }) => {
+		await page.goto(appPath(`${root}?room=K7M4PQ&s=local#k=ABCDEFGHJKLMNPQR`));
+
+		await expect(page.getByTestId('waiting-room')).toHaveAttribute('data-phase', 'searching');
+		await expect(page.getByTestId('room-code')).toHaveText('K7M4PQ');
+	});
+}
+
+test('an invite lowercased in transit opens the room it names', async ({ page }) => {
+	// The join box reads `k7m4pq` as K7M4PQ; opening the link must agree.
+	for (const query of ['?room=k7m4pq&s=local', '?ROOM=K7M4PQ&s=local']) {
+		await page.goto(appPath(`/${query}#k=ABCDEFGHJKLMNPQR`));
+		await expect(page.getByTestId('waiting-room')).toHaveAttribute('data-phase', 'searching');
+		await expect(page.getByTestId('room-code')).toHaveText('K7M4PQ');
+	}
+
+	// And on the room's own path, the shape older invites had.
+	await page.goto(appPath('/room/k7m4pq?s=local#k=ABCDEFGHJKLMNPQR'));
+	await expect(page.getByTestId('waiting-room')).toHaveAttribute('data-phase', 'searching');
+	await expect(page.getByTestId('room-code')).toHaveText('K7M4PQ');
+});
+
+test('an address that is no page at all gets a way back, not a bare 404', async ({ page }) => {
+	// Neither the start page nor a room, so the room's own dead ends never load.
+	await page.goto(appPath('/watch/tonight'));
+
+	await expect(page.getByTestId('error-page')).toHaveAttribute('data-status', '404');
+	await expect(page.getByTestId('error-title')).toHaveText("There's nothing at this address");
+	await expect(page.getByTestId('reload')).toHaveCount(0);
+
+	await page.getByTestId('go-home').click();
+	await expect(page.getByRole('heading', { name: 'SyncStream' })).toBeVisible();
+});
+
+test('a page that fails to load says so, and offers a reload', async ({ page }) => {
+	// The error page's only non-404 cause: the next page's files fail to fetch.
+	// Nodes 0 and 1 are the layout and the error page itself.
+	await page.goto(appPath('/'));
+	await expect(page.getByRole('heading', { name: 'SyncStream' })).toBeVisible();
+	await page.route(/\/_app\/immutable\/nodes\/(?![01]\.)/, (route) => route.abort());
+
+	await page.getByText('Create room').click();
+
+	await expect(page.getByTestId('error-page')).toHaveAttribute('data-status', '500');
+	await expect(page.getByTestId('error-title')).toHaveText('Something went wrong');
+	await expect(page.getByTestId('reload')).toBeVisible();
+	await expect(page.getByTestId('error-details')).toBeAttached();
+	await expect(page.getByTestId('go-home')).toBeVisible();
 });
 
 test('a broken code is a dead end for a would-be host too', async ({ page }) => {

@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import {
 	fixture,
 	inviteLink,
@@ -11,7 +13,7 @@ import {
 	until,
 	videoTime
 } from './helpers';
-import { BASE } from './base';
+import { BASE, BUILD } from './base';
 
 /**
  * The streaming bars (first frame under 5s, seek under 2s) against the committed
@@ -83,10 +85,18 @@ test('the link the host copies is the link a guest can actually open', async ({
 	const link = await inviteLink(page);
 	const url = new URL(link);
 
-	expect(url.pathname, 'the invite link must carry the app base path').toBe(`${BASE}/room/${code}`);
+	// The app's root, not the room's path: the only address a rewrite-less static
+	// host answers with a 200, which a preview crawler needs (src/hooks.ts).
+	expect(url.pathname, 'the invite link must carry the app base path').toBe(`${BASE}/`);
+	expect(url.searchParams.get('room'), 'the invite link names the room').toBe(code);
 	// The key goes in the fragment, the one part of a URL a browser never sends
 	// to the server hosting the page.
 	expect(url.hash, 'the invite link carries the room key in its fragment').toBe(`#k=${secret}`);
+	// Against the build tree: vite preview answers every path with a 200.
+	expect(
+		existsSync(join(BUILD, url.pathname.slice(BASE.length), 'index.html')),
+		'the invite link must be a file a rewrite-less host serves with a 200'
+	).toBe(true);
 	// The link names the strategy that carried the room, so the guest tries that
 	// one first instead of walking the ladder.
 	expect(url.searchParams.get('s'), 'the link names the rendezvous strategy').toBeTruthy();

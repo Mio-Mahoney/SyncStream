@@ -16,12 +16,44 @@ test('pasting the invite link the host copied joins that room, key included', as
 	const input = page.getByLabel('Invite link');
 
 	// The form the room's copy button puts on the clipboard.
-	await input.fill(`${baseURL}${appPath(`/room/${room.code}?s=local#k=${room.secret}`)}`);
+	await input.fill(`${baseURL}${appPath(`/?room=${room.code}&s=local#k=${room.secret}`)}`);
 	await expect(page.getByRole('button', { name: 'Join' })).toBeEnabled();
 	await page.getByRole('button', { name: 'Join' }).click();
 
-	// The whole room goes through: code in the path, key in the fragment.
-	await expect(page).toHaveURL(new RegExp(`/room/${room.code}(\\?[^#]*)?#k=${room.secret}$`));
+	// Joined at the address the link itself has (hooks.ts), strategy and key
+	// included. This page pins no strategy, so `s` came from the paste.
+	await expect(page).toHaveURL(
+		new RegExp(`${appPath('/')}[?]room=${room.code}&s=local#k=${room.secret}$`)
+	);
+	await expect(page.getByTestId('room-code')).toHaveText(room.code);
+});
+
+test('the code is read from where the app would read it, not the first thing like it', async ({
+	page
+}) => {
+	const room = freshRoom();
+	await page.goto(appPath('/'));
+	const input = page.getByLabel('Invite link');
+	const join = page.getByRole('button', { name: 'Join' });
+
+	// A `/room/` earlier in the address is not the room; on some deploy it is the base path.
+	await input.fill(`https://example.com/room/?room=${room.code}#k=${room.secret}`);
+	await expect(join).toBeEnabled();
+	await input.fill(
+		`https://example.com/room/app/?room=${room.code.toLowerCase()}#k=${room.secret}`
+	);
+	await expect(join).toBeEnabled();
+});
+
+test('a link to the room page itself is read the same way', async ({ page, baseURL }) => {
+	const room = freshRoom();
+	await page.goto(appPath('/'));
+	// The shape every invite had before the code moved into the query.
+	await page
+		.getByLabel('Invite link')
+		.fill(`${baseURL}${appPath(`/room/${room.code}?s=local#k=${room.secret}`)}`);
+	await page.getByRole('button', { name: 'Join' }).click();
+	await expect(page).toHaveURL(new RegExp(`[?]room=${room.code}&s=local#k=${room.secret}$`));
 });
 
 test('a link with no room in it says so instead of inventing one', async ({ page }) => {

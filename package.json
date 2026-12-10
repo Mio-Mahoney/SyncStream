@@ -14,7 +14,8 @@
 		"fixtures": "bash tests/fixtures/gen.sh",
 		"prepare": "svelte-kit sync || echo \"\"",
 		"test:unit": "bun test tests/unit",
-		"test": "bun test tests/unit && playwright test"
+		"test": "bun test tests/unit && playwright test",
+		"og": "bun scripts/og-image.js"
 	},
 	"devDependencies": {
 		"@fontsource-variable/schibsted-grotesk": "^5.3.1",

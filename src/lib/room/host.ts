@@ -765,9 +765,10 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 
 	return {
 		code: rendezvous.code,
-		// resolve() carries the app's base path. The key goes in the fragment,
-		// the one part of a URL a browser never sends anywhere.
-		shareUrl: `${opts.origin}${resolve('/room/[id]', { id: rendezvous.code })}${shareLinkQuery(rendezvous.primary)}${roomHash(opts.secret)}`,
+		// The app's root with the code in the query (hooks.ts serves the room
+		// there), through resolve() for the base path. The key goes in the
+		// fragment, the one part of a URL a browser never sends anywhere.
+		shareUrl: `${opts.origin}${resolve('/')}${shareLinkQuery(rendezvous.code, rendezvous.primary)}${roomHash(opts.secret)}`,
 		setFile,
 		setLink,
 		/** Sound has no bearing on sync, so nobody else hears about it. */

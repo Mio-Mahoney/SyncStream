@@ -1,6 +1,6 @@
 /** Room-level rendezvous: the host announces on every strategy, a guest walks the ladder. */
 
-import { generateRoomCode, isValidRoomCode } from '$lib/rendezvous/codes';
+import { generateRoomCode, isValidRoomCode, ROOM_PARAM } from '$lib/rendezvous/codes';
 import {
 	isStrategyName,
 	type RendezvousSession,
@@ -370,12 +370,41 @@ export async function joinRoomByCode(
 	);
 }
 
-/** The share link's query string, e.g. `?s=nostr`. */
-export function shareLinkQuery(primary: StrategyName): string {
-	return `?${new URLSearchParams({ [STRATEGY_PARAM]: primary }).toString()}`;
+/** Marks an address as the host's own. Never part of a link that is shared. */
+export const CREATE_PARAM = 'create';
+
+/**
+ * The query that makes the app's root a room's address: `/?room=ABC123&s=nostr`,
+ * with `create=1` on the host's. Every address the app mints goes through this,
+ * so a room has one address shape, the one a static host answers with a 200.
+ * The key is never here: it rides in the fragment (`roomHash`).
+ */
+export function roomQuery(
+	code: string,
+	opts: { strategy?: StrategyName; create?: boolean } = {}
+): string {
+	const params = new URLSearchParams({ [ROOM_PARAM]: code });
+	if (opts.create) params.set(CREATE_PARAM, '1');
+	if (opts.strategy) params.set(STRATEGY_PARAM, opts.strategy);
+	return `?${params.toString()}`;
+}
+
+/** The share link's query, e.g. `?room=K7M4PQ&s=nostr`. */
+export function shareLinkQuery(code: string, primary: StrategyName): string {
+	return roomQuery(code, { strategy: primary });
 }
 
 export function strategyFromParams(params: URLSearchParams): StrategyName | undefined {
 	const s = params.get(STRATEGY_PARAM);
 	return isStrategyName(s) ? s : undefined;
+}
+
+/**
+ * The strategy a pasted invite link names. Pasting the link into the join box
+ * is a second way of opening it, so it has to try the host's strategy first the
+ * way opening it does, rather than walk the whole ladder.
+ */
+export function strategyFromLink(link: string): StrategyName | undefined {
+	const query = /\?([^#]*)/.exec(link)?.[1];
+	return query ? strategyFromParams(new URLSearchParams(query)) : undefined;
 }

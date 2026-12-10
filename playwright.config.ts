@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { BASE, LOCAL_RELAY_PORT, LOCAL_RELAY_URL } from './tests/e2e/base';
+import { BASE, LOCAL_RELAY_PORT, LOCAL_RELAY_URL, ORIGIN } from './tests/e2e/base';
 
 /**
  * `channel: 'chromium'` (the full build) is required: the default headless
@@ -75,8 +75,9 @@ export default defineConfig({
 			port: PORT,
 			reuseExistingServer: !process.env.CI,
 			timeout: 180_000,
-			// Build and tests must agree on the base path.
-			env: { BASE_PATH: BASE, VITE_LOCAL_RELAY: LOCAL_RELAY_URL }
+			// Build and tests must agree on the base path. The origin's trailing slash
+			// is the form one copied from a browser arrives in; the build must trim it.
+			env: { BASE_PATH: BASE, VITE_LOCAL_RELAY: LOCAL_RELAY_URL, PUBLIC_ORIGIN: `${ORIGIN}/` }
 		},
 		{
 			command: 'bun tests/e2e/local-relay.ts',

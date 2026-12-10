@@ -10,7 +10,9 @@
 		roomHash,
 		type RoomRef
 	} from '$lib/rendezvous/codes';
-	import { STRATEGY_PARAM, strategyFromParams } from '$lib/rendezvous/room';
+	import { roomQuery, strategyFromLink, strategyFromParams } from '$lib/rendezvous/room';
+	import type { StrategyName } from '$lib/rendezvous/transport';
+	import { DESCRIPTION } from '$lib/copy';
 
 	let link = $state('');
 	let error = $state('');
@@ -19,10 +21,17 @@
 	const room = $derived<RoomRef | null>(roomFromLink(link));
 	const canJoin = $derived(room !== null);
 
-	/** Forwards a valid `?s=` strategy to the room page, which is where it is read. Invalid values are dropped. */
-	function strategyCarry(hasQuery: boolean): string {
-		const s = strategyFromParams(page.url.searchParams);
-		return s ? `${hasQuery ? '&' : '?'}${STRATEGY_PARAM}=${s}` : '';
+	/**
+	 * Goes to a room at the same address its invite has (hooks.ts), so a room has
+	 * one address however it was entered. The strategy is the pasted link's, else
+	 * a valid `?s=` on this page; the key rides in the fragment.
+	 */
+	function enter(ref: RoomRef, opts: { create?: boolean; strategy?: StrategyName } = {}) {
+		const strategy = opts.strategy ?? strategyFromParams(page.url.searchParams);
+		const query = roomQuery(ref.code, { create: opts.create, strategy });
+		// The path is resolved; the rule cannot see through the appended query string.
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		goto(`${resolve('/')}${query}${roomHash(ref.secret)}`);
 	}
 
 	function join() {
@@ -30,10 +39,7 @@
 			error = describe(link);
 			return;
 		}
-		const path = resolve('/room/[id]', { id: room.code });
-		// The path is resolved; the rule cannot see through the appended query string.
-		// eslint-disable-next-line svelte/no-navigation-without-resolve
-		goto(`${path}${strategyCarry(false)}${roomHash(room.secret)}`);
+		enter(room, { strategy: strategyFromLink(link) });
 	}
 
 	function describe(input: string): string {
@@ -48,10 +54,7 @@
 		// `create` marks the host. It is a query param so it survives a reload,
 		// and the share link never carries it. The key is minted with the code so
 		// the host's first URL already has it.
-		const path = resolve('/room/[id]', { id: generateRoomCode() });
-		// The path is resolved; the rule cannot see through the appended query string.
-		// eslint-disable-next-line svelte/no-navigation-without-resolve
-		goto(`${path}?create=1${strategyCarry(true)}${roomHash(generateRoomSecret())}`);
+		enter({ code: generateRoomCode(), secret: generateRoomSecret() }, { create: true });
 	}
 
 	function onInput() {
@@ -60,11 +63,8 @@
 </script>
 
 <svelte:head>
+	<!-- The description is in app.html, where a crawler that runs no script can read it. -->
 	<title>SyncStream</title>
-	<meta
-		name="description"
-		content="Watch a local video together, in sync, with no upload and no server."
-	/>
 </svelte:head>
 
 <main class="flex min-h-dvh flex-col px-5 py-6 sm:px-8">
@@ -75,7 +75,7 @@
 		>
 			<h1 class="text-5xl font-extrabold tracking-[-0.035em] sm:text-6xl">SyncStream</h1>
 			<p class="mt-4 max-w-md text-lg text-balance text-mute">
-				Play a video off your own disk and watch it together, in sync. Nothing uploads anywhere.
+				{DESCRIPTION}
 			</p>
 			<button class="btn btn-primary mt-8 px-7 py-3 text-base" onclick={createRoom}>
 				Create room

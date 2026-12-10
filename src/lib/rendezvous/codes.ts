@@ -78,8 +78,36 @@ export function normalizeRoomCode(input: string): string {
 	return out;
 }
 
-const LOOKS_LIKE_LINK = /^\w+:\/\/|\/room\//i;
-const ROOM_PATH = /\/room\/([^/?#]+)/i;
+/**
+ * A code read out of a link: case forgiven (links get lowercased in transit),
+ * anything else not, since a damaged link must not name some other room. The
+ * one definition used by the join box, hooks.ts and the room page.
+ */
+export function parseRoomCode(value: string): string | null {
+	const raw = value.trim();
+	const code = normalizeRoomCode(raw);
+	return isValidRoomCode(code) && code.length === raw.length ? code : null;
+}
+
+/** The query parameter an invite carries its code in: `/?room=K7M4PQ`. See hooks.ts. */
+export const ROOM_PARAM = 'room';
+
+/** A URL's room parameter, its name matched in any case, or null. */
+export function roomParam(params: URLSearchParams): string | null {
+	for (const [name, value] of params) {
+		if (name.toLowerCase() === ROOM_PARAM) return value;
+	}
+	return null;
+}
+
+const LOOKS_LIKE_LINK = new RegExp(`^\\w+://|/room/|[?&]${ROOM_PARAM}=`, 'i');
+/**
+ * Both shapes a link has had: the invite's query, then the room's own path.
+ * The path is anchored to its end, so a base path containing `/room/` is not
+ * read as the code.
+ */
+const ROOM_IN_QUERY = new RegExp(`[?&]${ROOM_PARAM}=([^&#]*)`, 'i');
+const ROOM_IN_PATH = /\/room\/([^/?#]+)\/?(?:[?#]|$)/i;
 
 export function looksLikeLink(input: string): boolean {
 	return LOOKS_LIKE_LINK.test(input.trim());
@@ -88,33 +116,35 @@ export function looksLikeLink(input: string): boolean {
 export type RoomRef = { code: string; secret: string };
 
 /**
- * The code (from the path) and key (from the fragment) of an invite link, or
- * null when either is missing or invalid. A link must not go through
- * `normalizeRoomCode`, which would reduce the whole URL to six valid
- * characters. Nothing else is taken from the link, so `?create=1` is ignored.
+ * The code of an invite link, from its query or its path, or null. A link must
+ * not go through `normalizeRoomCode`, which would reduce the whole URL to six
+ * valid characters. Only the code is taken, so `?create=1` is ignored.
  */
-export function roomFromLink(input: string): RoomRef | null {
-	const trimmed = input.trim();
-	const match = ROOM_PATH.exec(trimmed);
+export function roomCodeFromLink(input: string): string | null {
+	const link = input.trim();
+	const match = ROOM_IN_QUERY.exec(link) ?? ROOM_IN_PATH.exec(link);
 	if (!match) return null;
-	let path: string;
 	try {
-		path = decodeURIComponent(match[1]);
+		return parseRoomCode(decodeURIComponent(match[1]));
 	} catch {
 		return null; // A malformed %-escape is not a code.
 	}
-	const code = normalizeRoomCode(path);
-	if (!isValidRoomCode(code) || code.length !== path.length) return null;
-	const hashAt = trimmed.indexOf('#');
-	const secret = hashAt === -1 ? null : secretFromHash(trimmed.slice(hashAt));
-	return secret ? { code, secret } : null;
+}
+
+/** The code and key (from the fragment) of an invite link, or null when either is missing. */
+export function roomFromLink(input: string): RoomRef | null {
+	const code = roomCodeFromLink(input);
+	const secret = linkSecret(input);
+	return code && secret ? { code, secret } : null;
 }
 
 /** True when a pasted link names a room but carries no valid key. */
 export function linkLacksKey(input: string): boolean {
+	return roomCodeFromLink(input) !== null && linkSecret(input) === null;
+}
+
+function linkSecret(input: string): string | null {
 	const trimmed = input.trim();
-	const match = ROOM_PATH.exec(trimmed);
-	if (!match) return false;
 	const hashAt = trimmed.indexOf('#');
-	return hashAt === -1 || secretFromHash(trimmed.slice(hashAt)) === null;
+	return hashAt === -1 ? null : secretFromHash(trimmed.slice(hashAt));
 }

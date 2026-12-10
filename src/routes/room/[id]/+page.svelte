@@ -28,14 +28,16 @@
 	import { startHostRoom, type HostRoom } from '$lib/room/host';
 	import { startGuestRoom, type GuestRoom } from '$lib/room/guest';
 	import {
+		CREATE_PARAM,
 		RendezvousError,
-		STRATEGY_PARAM,
 		UnreachableError,
+		roomQuery,
 		strategyFromParams
 	} from '$lib/rendezvous/room';
 	import {
 		generateRoomSecret,
 		isValidRoomCode,
+		parseRoomCode,
 		roomHash,
 		secretFromHash
 	} from '$lib/rendezvous/codes';
@@ -48,10 +50,12 @@
 	/** The picker that opens under a playing film. */
 	let changePicker = $state<HTMLElement>();
 
-	const code = $derived(page.params.id ?? '');
+	// Read as a link's code is read anywhere: a room path lowercased in transit
+	// names the same room. What is not a code is kept as it came, to be refused.
+	const code = $derived(parseRoomCode(page.params.id ?? '') ?? page.params.id ?? '');
 	// The share link never carries `create`, so a guest opening it can never
 	// race the host for the same code.
-	const isHost = $derived(page.url.searchParams.get('create') === '1');
+	const isHost = $derived(page.url.searchParams.get(CREATE_PARAM) === '1');
 
 	/** The code the host announced. Differs from the URL's when a collision drew a fresh one. */
 	let hostedCode = $state<string | null>(null);
@@ -313,12 +317,11 @@
 		if (host.code !== code || secretFromHash(page.url.hash) !== secret) {
 			// The code was regenerated after a collision, or the key was just minted.
 			// Fix the address bar so a reload re-hosts this room with the same key and strategy.
-			const path = resolve('/room/[id]', { id: host.code });
 			const strategy = strategyFromParams(page.url.searchParams);
-			const query = strategy ? `?create=1&${STRATEGY_PARAM}=${strategy}` : '?create=1';
+			const query = roomQuery(host.code, { create: true, strategy });
 			// The path is resolved; the rule cannot see through the appended query string.
 			// eslint-disable-next-line svelte/no-navigation-without-resolve
-			replaceState(`${path}${query}${roomHash(secret)}`, {});
+			replaceState(`${resolve('/')}${query}${roomHash(secret)}`, {});
 		}
 	}
 
