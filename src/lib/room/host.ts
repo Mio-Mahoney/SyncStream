@@ -11,19 +11,28 @@ import { fileFeed, type Feed } from '$lib/media/feed';
 import { hlsFeed } from '$lib/media/hls-source';
 import { createOrigin } from '$lib/media/origin';
 import { openRemote, type Link, type RemoteSource } from '$lib/media/remote';
-import { configureHostPlayer, createPlayer, describePlaybackError } from '$lib/media/shaka/config';
+import {
+	chooseSoundtrack,
+	configureHostPlayer,
+	createPlayer,
+	describePlaybackError,
+	onSoundtracksChanged,
+	soundtrackChoices,
+	type SoundtrackChoice
+} from '$lib/media/shaka/config';
 import {
 	registerSyncStreamScheme,
 	rememberFailuresWhile,
 	unregisterSyncStreamScheme
 } from '$lib/media/shaka/scheme';
-import { LADDER, probeFault, type Origin, type ProbeResult } from '$lib/media/types';
+import { probeFault, type Origin, type ProbeResult } from '$lib/media/types';
 import { createMesh, type Mesh } from '$lib/mesh/mesh';
 import {
 	FaultError,
 	INIT_SEGMENT,
 	faultOf,
 	isFault,
+	packMpd,
 	type ControlMessage,
 	type Fault,
 	type Intent,
@@ -46,6 +55,8 @@ export type HostRoom = {
 	setFile(file: File): Promise<ProbeResult>;
 	/** Like `setFile`. The host reads the link and relays; guests never get the address. */
 	setLink(link: Link): Promise<ProbeResult>;
+	/** Switch our own soundtrack, by the label `onSoundtracks` gave it. */
+	selectSoundtrack(label: string): void;
 	setName(name: string): void;
 	/** The host's own play/pause/seek. `mediaTime` is on the video element's timeline. */
 	intent(action: Intent['action'], mediaTime: number): void;
@@ -76,6 +87,11 @@ export type HostRoomOptions = {
 	onWaiting: (on: string[]) => void;
 	/** Who paused the film, by name, and whether that was us. Null once it runs again. */
 	onPaused: (by: string | null, you: boolean) => void;
+	/**
+	 * The soundtracks we can switch between, and which is on. Empty while a
+	 * film plays straight off disk, which only happens with one to play.
+	 */
+	onSoundtracks: (choices: SoundtrackChoice[]) => void;
 	signal?: AbortSignal;
 };
 
@@ -163,6 +179,8 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 	let objectUrl: string | null = null;
 	/** Our own Shaka player. Null while a file plays straight off disk. */
 	let player: shaka.Player | null = null;
+	/** The origin's manifest as `ready` carries it (`packMpd`), made with the origin. */
+	let mpdGz = '';
 	let closed = false;
 	let title = '';
 	/** The film's id (`Ready.film`). Empty until the first film is on. */
@@ -297,11 +315,11 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		if (!origin) return;
 		link.channels.sendControl({
 			t: 'ready',
-			mpd: origin.mpd,
+			mpdGz,
 			duration: origin.durationSec,
 			title,
 			film,
-			segments: Math.max(origin.segmentCount('video'), origin.segmentCount('audio')),
+			segments: origin.segments,
 			rungs: origin.availableRungs()
 		});
 		if (sourceFault) link.channels.sendControl({ t: 'sourceFault', film, fault: sourceFault });
@@ -332,10 +350,10 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 	/** Whether a request names a segment this origin has. Peer input, validated here. */
 	const validRequest = (o: Origin, repId: number, track: Track, segIdx: number): boolean => {
 		if (track !== 'video' && track !== 'audio') return false;
-		if (!Number.isInteger(repId) || !LADDER.some((r) => r.id === repId)) return false;
-		if (!Number.isInteger(segIdx)) return false;
-		if (segIdx === INIT_SEGMENT) return true;
-		return segIdx >= 0 && segIdx < o.segmentCount(track);
+		if (!Number.isInteger(repId) || !Number.isInteger(segIdx)) return false;
+		const count = o.segmentCount(repId, track);
+		if (segIdx === INIT_SEGMENT) return count > 0;
+		return segIdx >= 0 && segIdx < count;
 	};
 
 	const serveSegment = async (link: PeerLink, msg: Extract<ControlMessage, { t: 'segReq' }>) => {
@@ -536,6 +554,8 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		if (old) {
 			unregisterSyncStreamScheme();
 			await old.destroy();
+			stats.soundtrack = null;
+			opts.onSoundtracks([]);
 		}
 		if (objectUrl) {
 			URL.revokeObjectURL(objectUrl);
@@ -571,6 +591,12 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		});
 		registerSyncStreamScheme(fetches.fetch);
 		configureHostPlayer(own);
+		onSoundtracksChanged(own, () => {
+			if (player !== own) return;
+			const choices = soundtrackChoices(own);
+			stats.soundtrack = choices.find((c) => c.active)?.repId ?? null;
+			opts.onSoundtracks(choices);
+		});
 
 		const blob = URL.createObjectURL(new Blob([o.mpd], { type: 'application/dash+xml' }));
 		try {
@@ -625,6 +651,7 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		}
 
 		let next: Origin;
+		let nextMpdGz: string;
 		const originStarted = performance.now();
 		try {
 			next = await createOrigin(await feed.open(probe));
@@ -632,6 +659,13 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		} catch (err) {
 			link?.close();
 			throw refused(nextTitle, faultOf(err, 'encoder'));
+		}
+		try {
+			nextMpdGz = await packMpd(next.mpd);
+		} catch (err) {
+			next.close();
+			link?.close();
+			throw refused(nextTitle, faultOf(err));
 		}
 		if (closed) {
 			next.close();
@@ -643,6 +677,7 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		const old = origin;
 		const oldRemote = remote;
 		origin = next;
+		mpdGz = nextMpdGz;
 		remote = link;
 		sourceFault = null;
 		title = nextTitle;
@@ -679,7 +714,10 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 
 		// A direct-tier local file plays straight off disk. A link goes through
 		// our own origin: pointing the element at it would download the film twice.
-		const offDisk = probe.tier === 'direct' && local !== null;
+		// So does a file with several audio tracks: an element plays the first
+		// enabled one, decodable or not, and most browsers can't switch it.
+		const audioTracks = probe.soundtracks.length + probe.refusedSoundtracks.length;
+		const offDisk = probe.tier === 'direct' && local !== null && audioTracks <= 1;
 		if (offDisk) {
 			objectUrl = URL.createObjectURL(local);
 			opts.video.src = objectUrl;
@@ -726,6 +764,10 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		shareUrl: `${opts.origin}${resolve('/room/[id]', { id: rendezvous.code })}${shareLinkQuery(rendezvous.primary)}${roomHash(opts.secret)}`,
 		setFile,
 		setLink,
+		/** Sound has no bearing on sync, so nobody else hears about it. */
+		selectSoundtrack: (label: string) => {
+			if (player) chooseSoundtrack(player, label);
+		},
 		// `rename` as well as the roster: a guest still waiting for a film knows
 		// the host only by the name on its hello.
 		setName: (n: string) => {

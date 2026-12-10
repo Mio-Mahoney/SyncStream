@@ -112,6 +112,27 @@ ffmpeg -y -loglevel error $(src_video 30 1280x720 30) \
 	$h264_common -af "pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0" \
 	-c:a aac -b:a 384k -movflags +faststart surround-5.1.mp4
 
+echo "==> multi-audio.mp4 - three soundtracks, the default one undecodable"
+# Remuxes of films carry a soundtrack per language plus commentaries, and the
+# one marked default is often E-AC-3, which no desktop Chromium decodes. The
+# film must still play on the AAC ones, and each viewer picks among them. One
+# tone per track (440/660/880Hz) says by ear which is playing.
+# shellcheck disable=SC2046
+# 480p and capped, so the minute stays ~3MB in git and still has a rung below.
+ffmpeg -y -loglevel error $(src_video 60 854x480 30) \
+	-f lavfi -i "sine=frequency=440:sample_rate=48000:duration=60" \
+	-f lavfi -i "sine=frequency=660:sample_rate=48000:duration=60" \
+	-f lavfi -i "sine=frequency=880:sample_rate=48000:duration=60" \
+	-map 0:v -map 1:a -map 2:a -map 3:a \
+	-c:v libx264 -preset veryfast -pix_fmt yuv420p -g 60 -keyint_min 60 -sc_threshold 0 \
+	-b:v 250k -maxrate 400k -bufsize 600k \
+	-c:a:0 eac3 -b:a:0 96k -c:a:1 aac -b:a:1 48k -c:a:2 aac -b:a:2 48k \
+	-metadata:s:a:0 language=eng -metadata:s:a:0 title=English \
+	-metadata:s:a:1 language=spa \
+	-metadata:s:a:2 language=eng -metadata:s:a:2 "title=Director's commentary" \
+	-disposition:a:0 default -disposition:a:1 0 -disposition:a:2 0 \
+	-movflags +faststart multi-audio.mp4
+
 echo "==> sparse-keyframe.mp4 - one GOP over the whole file; no seam to cut at"
 # Segments can only be cut at sync samples, so the probe must reject this.
 # -g past the frame count leaves one sync sample: a single 60s GOP.

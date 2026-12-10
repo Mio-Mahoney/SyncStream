@@ -54,8 +54,8 @@ export class Prefetcher {
 	/** segIdx of the most recent live video fetch, i.e. where Shaka is. */
 	#liveEdge = -1;
 	#liveRep: number | null = null;
-	/** Learned from live traffic. */
-	#sawAudio = false;
+	/** The soundtrack live audio fetches ask for, learned from live traffic. Null until one. */
+	#liveAudioRep: number | null = null;
 	#liveInFlight = 0;
 	#lastLiveSettledAt = Number.NEGATIVE_INFINITY;
 	#maxSegIdx = Number.POSITIVE_INFINITY;
@@ -110,7 +110,7 @@ export class Prefetcher {
 			this.#liveEdge = segIdx;
 			this.#liveRep = repId;
 		} else {
-			this.#sawAudio = true;
+			this.#liveAudioRep = repId;
 		}
 	}
 
@@ -147,7 +147,7 @@ export class Prefetcher {
 		const reps: { repId: number; track: Track }[] = [...videoRungs]
 			.sort((a, b) => b - a)
 			.map((repId) => ({ repId, track: 'video' as const }));
-		if (this.#sawAudio) reps.push({ repId: NATIVE_REP, track: 'audio' });
+		if (this.#liveAudioRep !== null) reps.push({ repId: this.#liveAudioRep, track: 'audio' });
 		reps.push({ repId: NATIVE_REP, track: 'video' });
 
 		const now = performance.now();

@@ -10,6 +10,7 @@ import {
 	LADDER,
 	NATIVE_REP,
 	type ManifestInput,
+	type ManifestSoundtrack,
 	type Origin,
 	type RepresentationInfo
 } from './types';
@@ -29,7 +30,10 @@ export async function createOrigin(source: Source): Promise<Origin> {
 
 	// From the grid, not the duration: a stream's pieces are whatever length its publisher cut.
 	const lastSegIdx =
-		Math.max(source.videoIndex?.segments.length ?? 0, source.audioIndex?.segments.length ?? 0) - 1;
+		Math.max(
+			source.videoIndex?.segments.length ?? 0,
+			...source.audioIndexes.map((index) => index.segments.length)
+		) - 1;
 
 	let ladder: Ladder;
 	try {
@@ -52,13 +56,6 @@ export async function createOrigin(source: Source): Promise<Origin> {
 			`The video track is ${probe.video?.codec ?? 'unknown'}, which this browser cannot re-encode for playback.`
 		);
 	}
-	if (probe.audioAction === 'transcode' && !ladder.representation(NATIVE_REP, 'audio')) {
-		source.close();
-		ladder.close();
-		throw new Error(
-			`The audio track is ${probe.audio?.codec ?? 'unknown'}, which this browser cannot re-encode for playback.`
-		);
-	}
 
 	const reps = (track: Track): RepresentationInfo[] =>
 		LADDER.map((r) => ladder.representation(r.id, track)).filter(
@@ -66,20 +63,32 @@ export async function createOrigin(source: Source): Promise<Origin> {
 		);
 
 	const videoReps = source.videoIndex ? reps('video') : [];
-	// One audio representation, not one per ladder row: audio is never re-encoded
-	// for bitrate, and `representation()` answers NATIVE_REP for every audio id.
-	const nativeAudio = source.audioIndex ? ladder.representation(NATIVE_REP, 'audio') : null;
-	const audioReps = nativeAudio ? [nativeAudio] : [];
+	// One representation per soundtrack, never per rung: audio is never
+	// re-encoded for bitrate. A soundtrack the encoder can't set up is left out.
+	const soundtracks: ManifestSoundtrack[] = [];
+	for (const [repId, index] of source.audioIndexes.entries()) {
+		const rep = ladder.representation(repId, 'audio');
+		const s = probe.soundtracks[repId];
+		if (rep && s) {
+			soundtracks.push({ index, rep, language: s.info.language, label: s.label });
+		}
+	}
+	if (probe.soundtracks.length > 0 && soundtracks.length === 0) {
+		source.close();
+		ladder.close();
+		throw new Error(
+			`The audio track is ${probe.soundtracks[0].info.codec}, which this browser cannot re-encode for playback.`
+		);
+	}
 
 	const input: ManifestInput = {
 		durationSec: source.durationSec,
 		video:
 			source.videoIndex && videoReps.length ? { index: source.videoIndex, reps: videoReps } : null,
-		audio:
-			source.audioIndex && audioReps.length ? { index: source.audioIndex, reps: audioReps } : null
+		soundtracks
 	};
 
-	if (!input.video && !input.audio) {
+	if (!input.video && input.soundtracks.length === 0) {
 		source.close();
 		ladder.close();
 		throw new Error('No playable track survived probing, so there is nothing to stream.');
@@ -100,8 +109,17 @@ export async function createOrigin(source: Source): Promise<Origin> {
 			return ladder.getSegment(repId, track, segIdx);
 		},
 		release: (repId, track, segIdx) => ladder.release(repId, track, segIdx),
-		segmentCount: (track) =>
-			(track === 'video' ? source.videoIndex : source.audioIndex)?.segments.length ?? 0,
+		segments: lastSegIdx + 1,
+		segmentCount: (repId, track) => {
+			if (track === 'video') {
+				return videoReps.some((r) => r.repId === repId)
+					? (source.videoIndex?.segments.length ?? 0)
+					: 0;
+			}
+			return soundtracks.some((s) => s.rep.repId === repId)
+				? source.audioIndexes[repId].segments.length
+				: 0;
+		},
 		availableRungs: () => ladder.availableRungs(),
 		onRungsChanged: (cb) => {
 			ladder.onRungsChanged(cb);

@@ -50,12 +50,14 @@ const READ_GAP_TOLERANCE = 256 * 1024;
 export type Source = {
 	readonly probe: ProbeResult;
 	readonly videoIndex: TrackIndex | null;
-	readonly audioIndex: TrackIndex | null;
+	/** One per soundtrack, in `probe.soundtracks` order. */
+	readonly audioIndexes: readonly TrackIndex[];
 	readonly durationSec: number;
 	/** See `Origin.leadInSec`. */
 	readonly leadInSec: number;
-	getInit(track: Track): Promise<Uint8Array>;
-	getSegment(track: Track, segIdx: number): Promise<Uint8Array>;
+	/** `repId` as `Origin` has it, and only rep 0 of the video: the source is rep 0. */
+	getInit(repId: number, track: Track): Promise<Uint8Array>;
+	getSegment(repId: number, track: Track, segIdx: number): Promise<Uint8Array>;
 	close(): void;
 };
 
@@ -425,31 +427,35 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 	}
 
 	const videoTrack = info.videoTracks[0];
-	const audioTrack = info.audioTracks[0];
-	if (!videoTrack && !audioTrack) {
+	// The probe's soundtracks, in its order: that order is the audio rep id.
+	const audioTracks = probe.soundtracks.map((s) => {
+		const t = info.audioTracks.find((a) => a.id === s.info.id);
+		if (!t) throw new Error(`source: the file has no audio track ${s.info.id}`);
+		return t;
+	});
+	if (!videoTrack && audioTracks.length === 0) {
 		throw new Error('source: the file has no video or audio track to segment');
 	}
 
 	const videoTrak = videoTrack ? iso.getTrackById(videoTrack.id) : undefined;
-	const audioTrak = audioTrack ? iso.getTrackById(audioTrack.id) : undefined;
+	const audioTraks = audioTracks.map((t) => iso.getTrackById(t.id));
 	const videoSamples = videoTrak?.samples ?? [];
-	const audioSamples = audioTrak?.samples ?? [];
 
 	if (videoTrak && videoSamples.length === 0) {
 		throw new Error('source: the video track has an empty sample table');
 	}
-	if (audioTrak && audioSamples.length === 0) {
-		throw new Error('source: the audio track has an empty sample table');
+	if (audioTraks.some((trak) => !trak || trak.samples.length === 0)) {
+		throw new Error('source: an audio track has an empty sample table');
 	}
 
 	// Read before initializeSegmentation(), for the same reason the plans are made first.
 	const videoEdit = videoTrak ? readEdit(videoTrak, info.timescale) : NO_EDIT;
-	const audioEdit = audioTrak ? readEdit(audioTrak, info.timescale) : NO_EDIT;
+	const audioEdits = audioTraks.map((trak) => readEdit(trak, info.timescale));
 
 	// One lead-in for the whole stream, set by the track with keyframes to
 	// respect: video if there is any, since every audio sample is a keyframe.
-	const leadTrak = videoTrak ?? audioTrak;
-	const leadEdit = videoTrak ? videoEdit : audioEdit;
+	const leadTrak = videoTrak ?? audioTraks[0];
+	const leadEdit = videoTrak ? videoEdit : audioEdits[0];
 	const leadInSec =
 		leadTrak && leadEdit
 			? leadIn(leadTrak.samples, leadEdit.offset) / leadTrak.mdia.mdhd.timescale
@@ -474,8 +480,13 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 		? planByRap(videoSamples, SEGMENT_TARGET_SEC * videoTrak.mdia.mdhd.timescale)
 		: [];
 
-	let audioPlans: SegPlan[] = [];
-	if (audioTrak) {
+	/**
+	 * A soundtrack cut where the video is, so a segment of sound covers the
+	 * same stretch of film as the picture's. Each soundtrack has its own
+	 * timescale and frame size, so each gets its own plan off the same splits.
+	 */
+	const planAudio = (audioTrak: Trak): SegPlan[] => {
+		const audioSamples = audioTrak.samples;
 		const audioTimescale = audioTrak.mdia.mdhd.timescale;
 		const splits: number[] = [];
 		if (videoTrak) {
@@ -499,8 +510,9 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 		) {
 			splits.push(t);
 		}
-		audioPlans = planBySplits(audioSamples, splits);
-	}
+		return planBySplits(audioSamples, splits);
+	};
+	const audioPlans = audioTraks.map(planAudio);
 
 	// Registering the tracks gives initializeSegmentation() something to emit.
 	// nbSamples is inert because start() is never called, but mp4box 2.x
@@ -513,7 +525,9 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 				: 0;
 	const nbSamples = Math.max(1, Math.round(SEGMENT_TARGET_SEC * fps) || 1);
 	if (videoTrack) iso.setSegmentOptions(videoTrack.id, null, { nbSamples, rapAlignement: true });
-	if (audioTrack) iso.setSegmentOptions(audioTrack.id, null, { nbSamples, rapAlignement: true });
+	for (const t of audioTracks) {
+		iso.setSegmentOptions(t.id, null, { nbSamples, rapAlignement: true });
+	}
 
 	const inits = iso.initializeSegmentation('per-track');
 	const initFor = (id: number): Uint8Array => {
@@ -525,39 +539,34 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 	const initWith = (id: number, edit: Edit | null): Uint8Array =>
 		edit ? withoutEditList(initFor(id)) : initFor(id);
 
-	const states: Partial<Record<Track, TrackState>> = {};
-	if (videoTrack && videoTrak) {
-		states.video = {
-			trackId: videoTrack.id,
-			trak: videoTrak,
-			samples: videoSamples,
-			plans: videoPlans,
-			index: buildIndex(
-				'video',
-				videoTrak.mdia.mdhd.timescale,
-				videoSamples,
-				videoPlans,
-				streamEdit(videoEdit, videoTrak.mdia.mdhd.timescale)
-			),
-			init: initWith(videoTrack.id, videoEdit)
-		};
-	}
-	if (audioTrack && audioTrak) {
-		states.audio = {
-			trackId: audioTrack.id,
-			trak: audioTrak,
-			samples: audioSamples,
-			plans: audioPlans,
-			index: buildIndex(
-				'audio',
-				audioTrak.mdia.mdhd.timescale,
-				audioSamples,
-				audioPlans,
-				streamEdit(audioEdit, audioTrak.mdia.mdhd.timescale)
-			),
-			init: initWith(audioTrack.id, audioEdit)
-		};
-	}
+	const stateOf = (
+		track: Track,
+		trackId: number,
+		trak: Trak,
+		plans: SegPlan[],
+		edit: Edit | null
+	): TrackState => ({
+		trackId,
+		trak,
+		samples: trak.samples,
+		plans,
+		index: buildIndex(
+			track,
+			trak.mdia.mdhd.timescale,
+			trak.samples,
+			plans,
+			streamEdit(edit, trak.mdia.mdhd.timescale)
+		),
+		init: initWith(trackId, edit)
+	});
+	const videoState =
+		videoTrack && videoTrak
+			? stateOf('video', videoTrack.id, videoTrak, videoPlans, videoEdit)
+			: null;
+	const audioStates = audioTracks.map((t, i) =>
+		stateOf('audio', t.id, audioTraks[i], audioPlans[i], audioEdits[i])
+	);
+	const allStates = [...(videoState ? [videoState] : []), ...audioStates];
 
 	// The moov is parsed into boxes; drop the bytes it came from.
 	iso.stream.buffers.length = 0;
@@ -567,23 +576,24 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 	const mutex = new Mutex();
 	let closed = false;
 
-	const stateFor = (track: Track): TrackState => {
-		const state = states[track];
-		if (!state) throw new Error(`source: the file has no ${track} track`);
+	const stateFor = (repId: number, track: Track): TrackState => {
+		const state =
+			track === 'video' ? (repId === NATIVE_REP ? videoState : null) : audioStates[repId];
+		if (!state) throw new Error(`source: the file has no ${track} rep ${repId}`);
 		return state;
 	};
 
-	const getInit = async (track: Track): Promise<Uint8Array> => {
+	const getInit = async (repId: number, track: Track): Promise<Uint8Array> => {
 		if (closed) throw new Error('source: closed');
-		return stateFor(track).init;
+		return stateFor(repId, track).init;
 	};
 
-	async function extract(track: Track, segIdx: number): Promise<Uint8Array> {
+	async function extract(repId: number, track: Track, segIdx: number): Promise<Uint8Array> {
 		// close() empties the sample tables. A job queued behind the mutex must fail
 		// as closed rather than index into them.
 		if (closed) throw new Error('source: closed');
 
-		const state = stateFor(track);
+		const state = stateFor(repId, track);
 		const plan = state.plans[segIdx];
 		if (!plan) {
 			throw new Error(
@@ -650,21 +660,21 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 
 	return {
 		probe,
-		videoIndex: states.video?.index ?? null,
-		audioIndex: states.audio?.index ?? null,
+		videoIndex: videoState?.index ?? null,
+		audioIndexes: audioStates.map((st) => st.index),
 		leadInSec,
 		durationSec:
 			probe.durationSec > 0
 				? probe.durationSec
-				: Math.max(states.video?.index.durationSec ?? 0, states.audio?.index.durationSec ?? 0),
+				: Math.max(0, ...allStates.map((st) => st.index.durationSec)),
 
 		getInit,
 
-		getSegment(track: Track, segIdx: number): Promise<Uint8Array> {
+		getSegment(repId: number, track: Track, segIdx: number): Promise<Uint8Array> {
 			if (closed) return Promise.reject(new Error('source: closed'));
-			if (segIdx === INIT_SEGMENT) return getInit(track);
+			if (segIdx === INIT_SEGMENT) return getInit(repId, track);
 
-			const key = segKey(NATIVE_REP, track, segIdx);
+			const key = segKey(repId, track, segIdx);
 			const hit = cache.get(key);
 			if (hit) return Promise.resolve(hit);
 
@@ -676,7 +686,7 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 				.run(async () => {
 					const cached = cache.get(key);
 					if (cached) return cached;
-					const bytes = await extract(track, segIdx);
+					const bytes = await extract(repId, track, segIdx);
 					cache.put(key, bytes);
 					return bytes;
 				})
@@ -694,7 +704,7 @@ export async function createSource(file: ByteSource, probe: ProbeResult): Promis
 			iso.stream.buffers.length = 0;
 			iso.onReady = undefined;
 			// The traks hold the sample tables, the only large thing left; drop them now.
-			for (const state of Object.values(states)) state.samples.length = 0;
+			for (const state of allStates) state.samples.length = 0;
 		}
 	};
 }

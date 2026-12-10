@@ -5,12 +5,16 @@
 
 import {
 	bandwidthEstimate,
+	chooseSoundtrack,
 	configurePlayer,
 	createPlayer,
 	currentRung,
 	describePlaybackError,
+	onSoundtracksChanged,
 	playerAtEnd,
-	playerBufferAhead
+	playerBufferAhead,
+	soundtrackChoices,
+	type SoundtrackChoice
 } from '$lib/media/shaka/config';
 import {
 	registerSyncStreamScheme,
@@ -19,7 +23,13 @@ import {
 } from '$lib/media/shaka/scheme';
 import { fallbackName, remoteName } from '$lib/identity';
 import { createMesh, type Mesh } from '$lib/mesh/mesh';
-import { isFault, type ControlMessage, type Fault, type Track } from '$lib/protocol/control';
+import {
+	isFault,
+	unpackMpd,
+	type ControlMessage,
+	type Fault,
+	type Track
+} from '$lib/protocol/control';
 import { joinRoomByCode, UnreachableError } from '$lib/rendezvous/room';
 import type { StrategyName } from '$lib/rendezvous/transport';
 import { createPeerNetwork, type PeerLink, type PeerNetwork } from '$lib/rtc/connection';
@@ -39,6 +49,8 @@ export type GuestRoom = {
 	close(): void;
 	sendIntent(action: 'play' | 'pause' | 'seek', mediaTime: number): void;
 	setName(name: string): void;
+	/** Switch our own soundtrack, by the label `onSoundtracks` gave it. */
+	selectSoundtrack(label: string): void;
 };
 
 export type GuestRoomOptions = {
@@ -64,6 +76,8 @@ export type GuestRoomOptions = {
 	onWaiting: (on: string[], you: boolean) => void;
 	/** Who paused, and whether that was us. `by` is null once nothing deliberate holds the film. */
 	onPaused: (by: string | null, you: boolean) => void;
+	/** The soundtracks this browser can play, and which is on. Empty with no film. */
+	onSoundtracks: (choices: SoundtrackChoice[]) => void;
 	onError: (err: Error) => void;
 	onHostGone: () => void;
 	signal?: AbortSignal;
@@ -236,6 +250,8 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 		const old = player;
 		player = null;
 		await old?.destroy();
+		stats.soundtrack = null;
+		opts.onSoundtracks([]);
 
 		for (const reqId of [...pending.keys()])
 			settle(reqId, (p) => p.reject(new Error('guest: the host changed the video')));
@@ -259,7 +275,7 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 
 	const startPlayback = async (
 		filmId: string,
-		mpd: string,
+		mpdGz: string,
 		duration: number,
 		/** As the host states it, or null from a host that does not. */
 		segments: number | null,
@@ -267,6 +283,7 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 		readyAt: number
 	) => {
 		if (loadedFilmId === filmId || refusedFilmId === filmId) return;
+		const mpd = await unpackMpd(mpdGz);
 		await stopPlayback();
 		if (closed) return;
 
@@ -301,6 +318,8 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 			mesh?.close();
 			mesh = null;
 			await failed?.destroy().catch(() => {});
+			stats.soundtrack = null;
+			opts.onSoundtracks([]);
 			hostLink?.channels.sendControl({ t: 'cannotPlay', film: filmId, fault });
 			throw Object.assign(new Error(fault.detail), { fault });
 		};
@@ -329,6 +348,14 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 
 		// Fetches go through the mesh, which may answer from a peer.
 		registerSyncStreamScheme(fetches.fetch);
+
+		const own = player;
+		onSoundtracksChanged(own, () => {
+			if (player !== own) return;
+			const choices = soundtrackChoices(own);
+			stats.soundtrack = choices.find((c) => c.active)?.repId ?? null;
+			opts.onSoundtracks(choices);
+		});
 
 		// throughputBps is bytes/sec; Shaka's defaultBandwidthEstimate is bits/sec.
 		const measuredBps = (hostLink?.channels.stats.throughputBps ?? 0) * 8;
@@ -419,14 +446,14 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 	let sourceFaulted = false;
 	const queuePlayback = (
 		filmId: string,
-		mpd: string,
+		mpdGz: string,
 		duration: number,
 		segments: number | null,
 		title: string
 	) => {
 		const readyAt = performance.now();
 		playback = playback
-			.then(() => startPlayback(filmId, mpd, duration, segments, title, readyAt))
+			.then(() => startPlayback(filmId, mpdGz, duration, segments, title, readyAt))
 			.catch((err: Error) => {
 				if (!closed) opts.onError(err);
 			});
@@ -501,7 +528,7 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 
 			case 'ready':
 				if (!fromHost) break;
-				if (typeof msg.film !== 'string' || typeof msg.mpd !== 'string') break;
+				if (typeof msg.film !== 'string' || typeof msg.mpdGz !== 'string') break;
 				// A new film has a new source. Cleared here and not once playback is
 				// up: the host sends a current `sourceFault` straight after `ready`,
 				// before `load()` finishes.
@@ -514,7 +541,7 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 				stats.availableRungs = cleanRungs(msg.rungs);
 				queuePlayback(
 					msg.film,
-					msg.mpd,
+					msg.mpdGz,
 					Number.isFinite(msg.duration) ? msg.duration : 0,
 					Number.isInteger(msg.segments) && msg.segments > 0 ? msg.segments : null,
 					remoteTitle(msg.title)
@@ -688,6 +715,10 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 		setName: (n: string) => {
 			name = n;
 			hostLink?.channels.sendControl({ t: 'rename', name: n });
+		},
+		/** Ours alone: sound has no bearing on sync, so the host is not told. */
+		selectSoundtrack: (label: string) => {
+			if (player && loadedFilmId !== null) chooseSoundtrack(player, label);
 		},
 		close: () => {
 			closed = true;

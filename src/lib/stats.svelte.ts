@@ -51,6 +51,8 @@ export type SyncStreamStats = {
 	drift: number;
 	/** Rung currently being played, null before the first variant is chosen. */
 	rung: number | null;
+	/** Soundtrack (audio rep id) being played through Shaka, null when there is none. */
+	soundtrack: number | null;
 	/** Bits/sec, Shaka's own ABR estimate. The rung is chosen from this alone. */
 	bandwidthEstimate: number;
 	/** Rungs the origin is willing to advertise right now. */
@@ -109,6 +111,7 @@ function initial(): SyncStreamStats {
 		clockOffset: 0,
 		drift: 0,
 		rung: null,
+		soundtrack: null,
 		bandwidthEstimate: 0,
 		availableRungs: [],
 		segmentQueue: 0,

@@ -37,9 +37,30 @@ export type AudioTrackInfo = {
 	sampleRate: number;
 	bitrate: number;
 	description?: Uint8Array;
+	/** BCP 47 (`en`, `pt-BR`), or `und` when the film does not say. */
+	language: string;
+	/** What the film calls this track ("Director's commentary"), if anything. */
+	title: string | null;
+	/** The film marks this track as the one to play when nobody has chosen. */
+	isDefault: boolean;
 };
 
 export type TrackInfo = VideoTrackInfo | AudioTrackInfo;
+
+/** One audio track a viewer can pick. Sound has no bearing on sync. */
+export type Soundtrack = {
+	info: AudioTrackInfo;
+	action: 'passthrough' | 'transcode';
+	/** What every screen calls it. Unique within the film, so it names the choice. */
+	label: string;
+};
+
+/** An audio track in the film that this browser can neither play nor convert. */
+export type RefusedSoundtrack = {
+	info: AudioTrackInfo;
+	label: string;
+	reason: string;
+};
 
 /** Feature-detected, never UA-sniffed. */
 export type Capabilities = {
@@ -61,9 +82,15 @@ export type ProbeResult = {
 	/** What the host can do about a rejection, when there is something. */
 	remedy?: string;
 	video: VideoTrackInfo | null;
-	audio: AudioTrackInfo | null;
 	videoAction: TrackAction;
-	audioAction: TrackAction;
+	/**
+	 * The soundtracks offered, the default first. A soundtrack's place in this
+	 * list is its audio representation id everywhere downstream: in segment
+	 * keys, in the manifest and on the wire.
+	 */
+	soundtracks: Soundtrack[];
+	/** The film's other audio tracks, left out and said why. */
+	refusedSoundtracks: RefusedSoundtrack[];
 	durationSec: number;
 	brands: string[];
 	capabilities: Capabilities;
@@ -144,10 +171,19 @@ export type RepresentationInfo = {
 	audioSampleRate?: number;
 };
 
+/** One soundtrack as the manifest states it: its own grid, one representation. */
+export type ManifestSoundtrack = {
+	index: TrackIndex;
+	rep: RepresentationInfo;
+	language: string;
+	label: string;
+};
+
 export type ManifestInput = {
 	durationSec: number;
 	video: { index: TrackIndex; reps: RepresentationInfo[] } | null;
-	audio: { index: TrackIndex; reps: RepresentationInfo[] } | null;
+	/** The default first, as `ProbeResult.soundtracks` orders them. */
+	soundtracks: ManifestSoundtrack[];
 };
 
 /**
@@ -165,15 +201,23 @@ export type Origin = {
 	 */
 	readonly leadInSec: number;
 
+	/**
+	 * For video `repId` is the rung; for audio it is the soundtrack's place in
+	 * `ProbeResult.soundtracks`. Audio is never re-encoded for bitrate, so the
+	 * two never meet.
+	 */
 	getInit(repId: number, track: Track): Promise<Uint8Array>;
 	getSegment(repId: number, track: Track, segIdx: number): Promise<Uint8Array>;
 	/** The caller of a `getSegment` no longer wants it. See Ladder.release. */
 	release(repId: number, track: Track, segIdx: number): void;
 	/**
-	 * The exact number of segments in the track's grid, never derived from
-	 * duration. Every rep of a track shares the grid, so this is per track.
+	 * The exact number of segments in a representation's grid, never derived
+	 * from duration. Video rungs share rep 0's grid; each soundtrack has its
+	 * own. Zero for a representation the manifest does not offer.
 	 */
-	segmentCount(track: Track): number;
+	segmentCount(repId: number, track: Track): number;
+	/** The longest grid any representation has: where the film ends, in segments. */
+	readonly segments: number;
 
 	/** Rungs whose leading segments are warm. See Ladder.availableRungs. */
 	availableRungs(): number[];

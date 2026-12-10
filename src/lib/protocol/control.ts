@@ -99,7 +99,12 @@ export type Rename = { t: 'rename'; name: string };
 /** Host to guests: the film is being segmented and the manifest is valid. */
 export type Ready = {
 	t: 'ready';
-	mpd: string;
+	/**
+	 * The manifest, gzipped and in base64 (`packMpd`). A control message has to
+	 * fit one data channel message (256KB in Chrome), and every soundtrack adds
+	 * a timeline to the manifest: a long film with several overran it as text.
+	 */
+	mpdGz: string;
 	duration: number;
 	title: string;
 	/**
@@ -250,6 +255,44 @@ export function parseSegKey(key: string): { repId: number; track: Track; segIdx:
 	if (!Number.isInteger(repId) || !Number.isInteger(segIdx)) return null;
 	if (track !== 'video' && track !== 'audio') return null;
 	return { repId, track, segIdx };
+}
+
+/** No real manifest inflates past this; a `ready` that does is not one. */
+const MPD_MAX_BYTES = 16 * 1024 * 1024;
+
+/** A manifest as `Ready.mpdGz` carries it. */
+export async function packMpd(mpd: string): Promise<string> {
+	const gz = new Uint8Array(
+		await new Response(
+			new Blob([mpd]).stream().pipeThrough(new CompressionStream('gzip'))
+		).arrayBuffer()
+	);
+	let binary = '';
+	const STEP = 0x8000;
+	for (let i = 0; i < gz.length; i += STEP) {
+		binary += String.fromCharCode(...gz.subarray(i, i + STEP));
+	}
+	return btoa(binary);
+}
+
+/** The manifest out of `Ready.mpdGz`. Rejects on anything that is not one `packMpd` made. */
+export async function unpackMpd(packed: string): Promise<string> {
+	const gz = Uint8Array.from(atob(packed), (c) => c.charCodeAt(0));
+	const reader = new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+	const decoder = new TextDecoder();
+	let mpd = '';
+	let size = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		size += value.byteLength;
+		if (size > MPD_MAX_BYTES) {
+			await reader.cancel();
+			throw new Error('The host sent a manifest too large to be one.');
+		}
+		mpd += decoder.decode(value, { stream: true });
+	}
+	return mpd + decoder.decode();
 }
 
 export function encodeControl(msg: ControlMessage): string {

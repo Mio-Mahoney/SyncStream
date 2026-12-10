@@ -6,7 +6,9 @@ import {
 	faultOf,
 	isFault,
 	parseSegKey,
-	segKey
+	segKey,
+	packMpd,
+	unpackMpd
 } from '$lib/protocol/control';
 
 describe('segment keys', () => {
@@ -44,5 +46,25 @@ describe('faults', () => {
 		expect(faultOf(new FaultError(f))).toEqual(f);
 		expect(faultOf(new Error('boom'), 'encoder')).toEqual({ code: 'encoder', detail: 'boom' });
 		expect(faultOf('str')).toEqual({ code: 'unknown', detail: 'str' });
+	});
+});
+
+describe('the manifest on the wire', () => {
+	const mpd = `<MPD>${'<S t="0" d="192000"/>'.repeat(5000)}<Label>Español</Label></MPD>`;
+
+	test('round-trips, and is a fraction of the text', async () => {
+		const packed = await packMpd(mpd);
+		expect(packed.length).toBeLessThan(mpd.length / 10);
+		expect(await unpackMpd(packed)).toBe(mpd);
+	});
+
+	test('rejects what is not one', async () => {
+		await expect(unpackMpd(btoa('not gzip'))).rejects.toThrow();
+		await expect(unpackMpd('***')).rejects.toThrow();
+	});
+
+	test('refuses to inflate past any real manifest', async () => {
+		const bomb = await packMpd('A'.repeat(17 * 1024 * 1024));
+		await expect(unpackMpd(bomb)).rejects.toThrow('too large');
 	});
 });
