@@ -18,6 +18,7 @@
 	import WaitingRoom from '$lib/WaitingRoom.svelte';
 	import { roomPhase } from '$lib/room/phase';
 	import FaultNotice from '$lib/FaultNotice.svelte';
+	import { takeFilm } from '$lib/pending';
 	import { fallbackName, markNameAsked, readName, saveName, shouldAskName } from '$lib/identity';
 	import { soundtrackNote, tierMessage } from '$lib/media/probe';
 	import type { SoundtrackChoice } from '$lib/media/shaka/config';
@@ -139,6 +140,8 @@
 	);
 
 	let roomOver = $state(false);
+	/** The film the landing page handed over, named while the room it goes in opens. */
+	let pendingName = $state('');
 	/**
 	 * The party ended under a film this guest was watching. The ending is then told
 	 * on the player, where they were looking, rather than on an empty page.
@@ -275,6 +278,10 @@
 	});
 
 	async function asHost(signal: AbortSignal, secret: string) {
+		// A film chosen on the landing page, which opened this room for it.
+		const pendingFilm = takeFilm();
+		if (pendingFilm)
+			pendingName = pendingFilm.kind === 'file' ? pendingFilm.file.name : pendingFilm.link.name;
 		host = await startHostRoom({
 			video,
 			name,
@@ -328,6 +335,10 @@
 			// The path is resolved; the rule cannot see through the appended query string.
 			// eslint-disable-next-line svelte/no-navigation-without-resolve
 			replaceState(`${resolve('/')}${query}${roomHash(secret)}`, {});
+		}
+		if (pendingFilm) {
+			pendingName = '';
+			void (pendingFilm.kind === 'file' ? onFile(pendingFilm.file) : onLink(pendingFilm.link));
 		}
 	}
 
@@ -603,6 +614,7 @@
 					onRetry={retryRendezvous}
 					{name}
 					onRename={isHost ? undefined : rename}
+					film={pendingName}
 				/>
 			{/if}
 

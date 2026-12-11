@@ -29,7 +29,8 @@
 		others = [] as readonly string[],
 		onRetry,
 		name = '',
-		onRename
+		onRename,
+		film = ''
 	}: {
 		phase: Phase;
 		code: string;
@@ -44,6 +45,8 @@
 		/** What the room calls the reader; omitted where there is no room. */
 		name?: string;
 		onRename?: (name: string) => void;
+		/** A host's film, already chosen, that goes on as soon as the room opens. */
+		film?: string;
 	} = $props();
 
 	/** Only while the reader is joining or in a room. The dead ends have no room to be named in. */
@@ -83,7 +86,12 @@
 			Announcing it through a relay so your friends can find it. This usually takes a few seconds.
 		</p>
 		<p class="mx-auto mt-2 max-w-[22rem] text-sm text-mute">
-			Your room code and invite link appear as soon as it's live.
+			{#if film}
+				Then <span class="font-medium text-ink" data-testid="opening-film">{film}</span> goes on, and
+				your invite link appears beside it.
+			{:else}
+				Your room code and invite link appear as soon as it's live.
+			{/if}
 		</p>
 	{:else if phase === 'searching'}
 		<h2 class="text-xl font-semibold tracking-tight text-balance" data-testid="waiting-title">

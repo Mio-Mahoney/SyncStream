@@ -87,6 +87,22 @@
 }
 
 /*
+ * Night at the drive-in: the landing page's screen is the one lit thing on the
+ * lot. A cool projector wash from the top edge on the brightest navy we have,
+ * its light spilling onto the dark around it, and the warm lot lamps low at its
+ * foot. Hovered or dragged over, the lamps warm it a little more.
+ */
+.lit-screen {
+	background:
+		radial-gradient(ellipse 80% 95% at 50% -10%, rgb(var(--ink) / 0.14), transparent 70%),
+		linear-gradient(rgb(var(--band-hi)), rgb(var(--band)));
+	box-shadow:
+		0 0 0 1px rgb(0 0 0 / 0.4),
+		0 0 120px -20px rgb(var(--band-hi) / 0.9),
+		0 60px 90px -50px rgb(var(--accent) / 0.35);
+}
+
+/*
  * The lot lights coming up over a stopped film: the picture dims and warms
  * from above, and fades in rather than snapping. Shared by every notice that
  * says why the film stopped.

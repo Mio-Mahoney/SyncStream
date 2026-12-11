@@ -27,6 +27,19 @@
 		 * playing, where it must not compete with it.
 		 */
 		size?: 'screen' | 'compact';
+		/** The line on the empty screen. Defaults to what a room's own picker says. */
+		heading?: string;
+		/**
+		 * Sees pasted text before it is read as a video link, and returns true if it
+		 * dealt with it. The landing page uses it to send an invite link pasted here
+		 * to its room instead of trying to play the room's page as a film.
+		 */
+		intercept?: (text: string) => boolean;
+		/**
+		 * Drawn as the landing page's lit screen: wider and shorter than a room's,
+		 * on the light the page around it casts, rather than on its own panel.
+		 */
+		lit?: boolean;
 	};
 
 	let {
@@ -35,7 +48,10 @@
 		onReject,
 		busy = false,
 		rejected = null,
-		size = 'screen'
+		size = 'screen',
+		heading = '',
+		intercept,
+		lit = false
 	}: Props = $props();
 
 	const notVideo = (detail: string): Fault => ({ code: 'not-video', detail });
@@ -117,6 +133,7 @@
 	function submitLink(e: SubmitEvent) {
 		e.preventDefault();
 		if (busy) return;
+		if (intercept?.(pasted)) return;
 		let link: Link;
 		try {
 			link = parseLink(pasted, location.protocol);
@@ -160,12 +177,15 @@
 
 	<!-- No drag-over state: the overlay covers this while a file is over the page. -->
 	<label
-		class="group flex w-full cursor-pointer flex-col items-center justify-center rounded-xl border text-center transition-colors duration-150 focus-within:border-accent {size ===
-		'screen'
-			? 'aspect-video max-h-[calc(100dvh-13rem)] min-h-64 px-8 py-12'
-			: 'px-4 py-6'} {busy
+		class="group flex w-full cursor-pointer flex-col items-center justify-center rounded-xl border text-center transition-colors duration-150 focus-within:border-accent {lit
+			? 'min-h-64 px-8 py-12 sm:aspect-[2.2/1]'
+			: size === 'screen'
+				? 'aspect-video max-h-[calc(100dvh-13rem)] min-h-64 px-8 py-12'
+				: 'px-4 py-6'} {busy
 			? 'cursor-progress border-line bg-panel'
-			: 'border-dashed border-ink/25 bg-panel/60 hover:border-accent/60 hover:bg-panel'}"
+			: lit
+				? 'lit-screen border-ink/20 hover:border-accent/70'
+				: 'border-dashed border-ink/25 bg-panel/60 hover:border-accent/60 hover:bg-panel'}"
 		data-testid="file-picker"
 	>
 		<input
@@ -203,7 +223,7 @@
 				</svg>
 			</span>
 			<span class="font-semibold tracking-tight {size === 'screen' ? 'text-xl' : 'text-base'}"
-				>{size === 'screen' ? 'Pick a video to play' : 'Pick another video'}</span
+				>{heading || (size === 'screen' ? 'Pick a video to play' : 'Pick another video')}</span
 			>
 			<span class="mt-2 text-sm text-mute"
 				>Drop it anywhere on this page, or <span

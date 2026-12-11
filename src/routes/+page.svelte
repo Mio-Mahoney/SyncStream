@@ -15,6 +15,10 @@
 	import { roomQuery, strategyFromLink, strategyFromParams } from '$lib/rendezvous/room';
 	import type { StrategyName } from '$lib/rendezvous/transport';
 	import { DESCRIPTION } from '$lib/copy';
+	import FilePicker from '$lib/FilePicker.svelte';
+	import { stashFilm, type PendingFilm } from '$lib/pending';
+	import type { Fault } from '$lib/protocol/control';
+	import { parseLink } from '$lib/media/remote';
 
 	let link = $state('');
 	let error = $state('');
@@ -51,10 +55,23 @@
 		if (bare && isValidRoomCode(bare)) {
 			return "A room code on its own can't open a room: the key is only in the invite link. Ask the host to send the link.";
 		}
+		if (!linkLacksKey(input) && looksLikeVideo(input)) {
+			return 'That is a link to a video, not an invite. Paste it in the box above to start a room with it.';
+		}
 		if (linkLacksKey(input)) {
 			return "That link has lost its key - the part after '#'. Ask the host to copy the whole link again.";
 		}
 		return 'That is not an invite link. Check you copied the whole thing.';
+	}
+
+	function looksLikeVideo(input: string): boolean {
+		try {
+			return /\.(mp4|m4v|mkv|webm|mov|m3u8)$/i.test(
+				new URL(parseLink(input, 'https:').url).pathname
+			);
+		} catch {
+			return false;
+		}
 	}
 
 	function createRoom() {
@@ -62,6 +79,24 @@
 		// and the share link never carries it. The key is minted with the code so
 		// the host's first URL already has it.
 		enter({ code: generateRoomCode(), secret: generateRoomSecret() }, { create: true });
+	}
+
+	/** Why the last film offered here was refused before any room was made, or null. */
+	let rejected = $state<Fault | null>(null);
+
+	/** One gesture: the film is put on and the room it plays in is opened for it. */
+	function startWith(film: PendingFilm) {
+		rejected = null;
+		stashFilm(film);
+		createRoom();
+	}
+
+	/** An invite link pasted where a video link goes is still someone's way in. */
+	function joinIfInvite(text: string): boolean {
+		const ref = roomFromLink(text);
+		if (!ref) return false;
+		enter(ref, { strategy: strategyFromLink(text) });
+		return true;
 	}
 
 	function onInput() {
@@ -75,48 +110,65 @@
 </svelte:head>
 
 <main class="flex min-h-dvh flex-col px-5 py-6 sm:px-8">
-	<div class="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center gap-8 py-8">
-		<!-- The lit screen in a dark room. Hosting is the one action on it. -->
-		<section
-			class="screen relative flex flex-col items-center justify-center overflow-hidden rounded-2xl border border-line px-6 py-16 text-center sm:aspect-[2.2/1] sm:py-10"
-		>
-			<h1 class="text-5xl font-extrabold tracking-[-0.035em] sm:text-6xl">SyncStream</h1>
-			<p class="mt-4 max-w-md text-lg text-balance text-mute">
-				{DESCRIPTION}
-			</p>
-			<button class="btn btn-primary mt-8 px-7 py-3 text-base" onclick={createRoom}>
-				Create room
-			</button>
-			<p class="mt-3 max-w-sm text-sm text-balance text-mute">
-				Then pick a video and send the invite link. Keep this tab open while you watch: the film
-				streams from your computer.
-			</p>
-		</section>
+	<div class="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center gap-7 py-6">
+		<header class="text-center">
+			<h1 class="text-4xl font-extrabold tracking-[-0.035em] sm:text-5xl">SyncStream</h1>
+			<p class="mx-auto mt-3 max-w-md text-lg text-balance text-mute">{DESCRIPTION}</p>
+		</header>
 
-		<section class="mx-auto w-full max-w-xl">
-			<label for="invite-link" class="label block">Have an invite link? Paste it here.</label>
-			<div class="mt-2 flex gap-2">
-				<input
-					id="invite-link"
-					bind:value={link}
-					oninput={onInput}
-					onkeydown={(e) => e.key === 'Enter' && join()}
-					placeholder="https://…/?room=K7M4PQ#k=…"
-					aria-label="Invite link"
-					aria-invalid={error ? 'true' : undefined}
-					autocapitalize="off"
-					autocomplete="off"
-					spellcheck="false"
-					class="field min-w-0 flex-1 py-2.5 font-mono text-sm aria-[invalid=true]:border-danger-line"
-				/>
-				<button onclick={join} disabled={!canJoin} class="btn btn-secondary px-5">Join</button>
-			</div>
-			{#if error}
-				<p class="mt-2 text-sm text-danger" role="alert" data-testid="join-error">
-					{error}
-				</p>
-			{/if}
+		<!--
+			The lit screen in a dark lot, and the way in: putting a film on it is
+			what opens the room. The film rides along in memory to the room page.
+		-->
+		<section aria-label="Start a room">
+			<FilePicker
+				lit
+				heading="Choose a video to start a room"
+				onFile={(file) => startWith({ kind: 'file', file })}
+				onLink={(l) => startWith({ kind: 'link', link: l })}
+				onReject={(fault) => (rejected = fault)}
+				{rejected}
+				intercept={joinIfInvite}
+			/>
 		</section>
+		<p class="-mt-3 text-center text-sm text-balance text-mute">
+			You'll get an invite link to send. Keep this tab open while you watch: the film streams from
+			your computer.
+		</p>
+
+		<div class="mx-auto grid w-full max-w-3xl gap-6 border-t border-line pt-6 sm:grid-cols-2">
+			<section>
+				<label for="invite-link" class="label block">Have an invite link? Paste it here.</label>
+				<div class="mt-2 flex gap-2">
+					<input
+						id="invite-link"
+						bind:value={link}
+						oninput={onInput}
+						onkeydown={(e) => e.key === 'Enter' && join()}
+						placeholder="https://…/?room=K7M4PQ#k=…"
+						aria-label="Invite link"
+						aria-invalid={error ? 'true' : undefined}
+						autocapitalize="off"
+						autocomplete="off"
+						spellcheck="false"
+						class="field min-w-0 flex-1 py-2.5 font-mono text-sm aria-[invalid=true]:border-danger-line"
+					/>
+					<button onclick={join} disabled={!canJoin} class="btn btn-secondary px-5">Join</button>
+				</div>
+				{#if error}
+					<p class="mt-2 text-sm text-danger" role="alert" data-testid="join-error">
+						{error}
+					</p>
+				{/if}
+			</section>
+			<section>
+				<h2 class="label">Want to send the invite first?</h2>
+				<p class="mt-2 text-sm text-mute">
+					Open an empty room, share the link, and pick the video while people arrive.
+				</p>
+				<button class="btn btn-secondary mt-3" onclick={createRoom}>Create room</button>
+			</section>
+		</div>
 
 		<!-- The reasons to trust it, next to the moment of trusting it, not in a legal footer. -->
 		<ul
@@ -138,21 +190,7 @@
 </main>
 
 <style>
-	/*
-	 * Night at the drive-in: the screen is the one lit thing on the lot. A cool
-	 * projector wash from the top edge on the brightest navy we have, its light
-	 * spilling onto the dark around it, and the warm lot lamps low at its foot.
-	 */
-	.screen {
-		background:
-			radial-gradient(ellipse 80% 95% at 50% -10%, rgb(var(--ink) / 0.14), transparent 70%),
-			linear-gradient(rgb(var(--band-hi)), rgb(var(--band)));
-		border-color: rgb(var(--ink) / 0.16);
-		box-shadow:
-			0 0 0 1px rgb(0 0 0 / 0.4),
-			0 0 120px -20px rgb(var(--band-hi) / 0.9),
-			0 60px 90px -50px rgb(var(--accent) / 0.35);
-	}
+	/* The dark lot around the screen, a shade lighter where its light falls. */
 	main {
 		background: radial-gradient(
 			ellipse 70% 60% at 50% 40%,
