@@ -12,7 +12,7 @@ THESIS: The room is a drive-in at night. The film is the only lit thing, and the
 
 OWN-WORLD: deep navy ground (#0b111e), lifted rail (#0f1727) and panels (#152037), a navy band (#1c2c4f) for the shell, sodium orange (#ff8a3d) reserved for actions, progress and the lights-up glow, cool near-white ink (#e9effc). Manrope Variable, self-hosted, for everything. Rounded-xl surfaces with offset soft shadows. People as initials on six light tints.
 
-STORY: a host opens a room, copies the link, drops a film on the empty screen. Guests arrive and see who is here, by name. While the film plays the chrome dims. When anyone pauses or falls behind, the picture dims, warms from above, and says why.
+STORY: a host drops a film on the lit screen of the landing page and the room opens with it on; they copy the link. Guests arrive and see who is here, by name. While the film plays the chrome dims. When anyone pauses or falls behind, the picture dims, warms from above, and says why.
 
 FIRST VIEWPORT: 56px navy band with wordmark and room code. Left: the film (or, before one, the empty screen that takes a file; for a waiting guest, the dark screen it will play on) at the largest size the window allows. Right: a 20rem rail with Now playing and Change video, In the room, Invite (orange Copy invite link), and the barrier switch. Primary actions: Play, Copy invite link.
 

@@ -61,6 +61,8 @@ export type HostRoom = {
 	setName(name: string): void;
 	/** The host's own play/pause/seek. `mediaTime` is on the video element's timeline. */
 	intent(action: Intent['action'], mediaTime: number): void;
+	/** Let guests skip through the film, or take that back. Told to every guest. */
+	setGuestsSeek(on: boolean): void;
 	readonly state: HostState;
 	readonly barrier: ReadinessBarrier;
 	close(): void;
@@ -275,6 +277,7 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 	const announceGuests = () => {
 		opts.onGuests([...guestNames].map(([peerId, name]) => ({ peerId, name })));
 		announceRoster();
+		announceRules();
 		// A rename can change the pauser's name.
 		announcePause();
 		announceMeshPlan();
@@ -302,6 +305,12 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 	};
 
 	/** Only the host sees the whole room. Each guest's copy leaves out the guest itself. */
+	/** The host lets guests skip through the film. Off by default. */
+	let guestsSeek = false;
+	const announceRules = () => {
+		for (const link of net.links()) link.channels.sendControl({ t: 'rules', guestsSeek });
+	};
+
 	const announceRoster = () => {
 		for (const link of net.links()) {
 			link.channels.sendControl({
@@ -457,7 +466,7 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 			case 'intent':
 				// Guests send intent; the host decides and broadcasts. Only the host
 				// scrubs, and the refusal lives here, not in the guest's page.
-				if (!guestMayAsk(msg)) break;
+				if (!guestMayAsk(msg, guestsSeek)) break;
 				applyIntentFrom(link.peerId, msg);
 				break;
 
@@ -787,6 +796,10 @@ export async function startHostRoom(opts: HostRoomOptions): Promise<HostRoom> {
 		// own timeline; an intent carries the room's (`HostState.setLeadIn`).
 		intent: (action, mediaTime) =>
 			applyIntentFrom(null, { t: 'intent', action, mediaTime: mediaTime + state.leadInSec }),
+		setGuestsSeek: (on) => {
+			guestsSeek = on;
+			announceRules();
+		},
 		state,
 		barrier,
 		close: () => {

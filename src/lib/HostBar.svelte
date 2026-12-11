@@ -17,7 +17,9 @@
 		onToggleBarrier,
 		changing,
 		onToggleChanging,
-		quietInvite = false
+		quietInvite = false,
+		guestsSeek,
+		onToggleGuestsSeek
 	}: {
 		shareUrl: string;
 		guests: readonly { peerId: string; name: string }[];
@@ -35,6 +37,9 @@
 		onToggleChanging: () => void;
 		/** The film is running: the invite steps back to a secondary action. */
 		quietInvite?: boolean;
+		/** Guests may skip through the film. Off by default. */
+		guestsSeek: boolean;
+		onToggleGuestsSeek: () => void;
 	} = $props();
 </script>
 
@@ -86,6 +91,21 @@
 			class="switch mt-0.5"
 			checked={barrierEnabled}
 			onchange={onToggleBarrier}
+			data-testid="barrier-switch"
+		/>
+	</label>
+	<label class="flex cursor-pointer items-start justify-between gap-4 text-sm">
+		<span>
+			<span class="block font-medium text-ink">Let guests skip through the film</span>
+			<span class="mt-0.5 block text-mute">A guest's jump moves everyone, like yours does.</span>
+		</span>
+		<input
+			type="checkbox"
+			role="switch"
+			class="switch mt-0.5"
+			checked={guestsSeek}
+			onchange={onToggleGuestsSeek}
+			data-testid="guests-seek-switch"
 		/>
 	</label>
 </section>

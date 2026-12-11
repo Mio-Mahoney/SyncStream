@@ -47,8 +47,8 @@ import type shaka from 'shaka-player/dist/shaka-player.compiled.js';
 
 export type GuestRoom = {
 	close(): void;
-	/** Ask the host to play or pause. Only the host seeks. */
-	sendIntent(action: 'play' | 'pause', mediaTime: number): void;
+	/** Ask the host to play, pause, or seek. The host drops a seek unless it lets guests skip. */
+	sendIntent(action: 'play' | 'pause' | 'seek', mediaTime: number): void;
 	setName(name: string): void;
 	/** Switch our own soundtrack, by the label `onSoundtracks` gave it. */
 	selectSoundtrack(label: string): void;
@@ -77,6 +77,8 @@ export type GuestRoomOptions = {
 	onWaiting: (on: string[], you: boolean) => void;
 	/** Who paused, and whether that was us. `by` is null once nothing deliberate holds the film. */
 	onPaused: (by: string | null, you: boolean) => void;
+	/** The room's rules as the host sets them: whether guests may skip through the film. */
+	onRules: (rules: { guestsSeek: boolean }) => void;
 	/** The soundtracks this browser can play, and which is on. Empty with no film. */
 	onSoundtracks: (choices: SoundtrackChoice[]) => void;
 	onError: (err: Error) => void;
@@ -588,6 +590,10 @@ export async function startGuestRoom(opts: GuestRoomOptions): Promise<GuestRoom>
 						host: nameFrom(link.peerId, msg.host, 'host'),
 						guests: nameArray(msg.guests)
 					});
+				break;
+
+			case 'rules':
+				if (fromHost) opts.onRules({ guestsSeek: msg.guestsSeek === true });
 				break;
 
 			case 'paused':

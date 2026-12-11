@@ -384,13 +384,13 @@
 			{#if lockedNote}
 				<span
 					class="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-panel px-2.5 py-1 text-xs text-ink shadow-[0_8px_24px_-8px_rgb(0_0_0/0.7)]"
-					data-testid="seek-locked-note">Only the host can skip through the film.</span
+					data-testid="seek-locked-note">The host hasn't let guests skip through the film.</span
 				>
 			{/if}
 		</div>
 	{/if}
 	<span class="sr-only" role="status"
-		>{lockedNote ? 'Only the host can skip through the film.' : ''}</span
+		>{lockedNote ? "The host hasn't let guests skip through the film." : ''}</span
 	>
 
 	<span class="order-4 shrink-0 text-sm tabular-nums text-mute" data-testid="duration">

@@ -9,7 +9,6 @@
 	import HostBar from '$lib/HostBar.svelte';
 	import InvitePanel from '$lib/InvitePanel.svelte';
 	import PlayerControls from '$lib/PlayerControls.svelte';
-	import NamePrompt from '$lib/NamePrompt.svelte';
 	import NameTag from '$lib/NameTag.svelte';
 	import NowPlaying from '$lib/NowPlaying.svelte';
 	import PausedNotice from '$lib/PausedNotice.svelte';
@@ -19,7 +18,7 @@
 	import { roomPhase } from '$lib/room/phase';
 	import FaultNotice from '$lib/FaultNotice.svelte';
 	import { takeFilm } from '$lib/pending';
-	import { fallbackName, markNameAsked, readName, saveName, shouldAskName } from '$lib/identity';
+	import { fallbackName, readName, saveName } from '$lib/identity';
 	import { soundtrackNote, tierMessage } from '$lib/media/probe';
 	import type { SoundtrackChoice } from '$lib/media/shaka/config';
 	import type { Link } from '$lib/media/remote';
@@ -156,6 +155,8 @@
 	 */
 	let changing = $state(false);
 	let barrierEnabled = $state(true);
+	/** The host lets guests skip through the film. Off by default; a guest hears it from the host. */
+	let guestsSeek = $state(false);
 	let debug = $state(false);
 
 	let host: HostRoom | null = null;
@@ -172,22 +173,11 @@
 	 */
 	let started = $state(false);
 
-	/** What the room calls us: the remembered name, else a fallback. Set in onMount. */
-	let name = $state('');
 	/**
-	 * A guest who has never named themselves is asked on arrival. Only once the
-	 * link has proved it can open a room: a broken link's dead end is the one
-	 * thing on screen worth reading, and a prompt over it would be a question
-	 * about a room that will never exist.
+	 * What the room calls us: the remembered name, else a fallback ("Guest 482").
+	 * Nobody is asked on the way in; a name can be changed from the room panel.
 	 */
-	let askName = $state(false);
-
-	function answerNamePrompt(next: string | null) {
-		askName = false;
-		markNameAsked();
-		if (next) rename(next);
-	}
-
+	let name = $state('');
 	function rename(next: string) {
 		name = next;
 		saveName(next);
@@ -260,8 +250,6 @@
 			// Written into the address bar once the room is open (see asHost).
 			secret = generateRoomSecret();
 		}
-
-		if (!isHost) askName = shouldAskName();
 
 		const ac = new AbortController();
 		(isHost ? asHost(ac.signal, secret) : asGuest(ac.signal, secret)).catch((e: Error) => {
@@ -384,6 +372,7 @@
 				pausedByYou = you;
 			},
 			onSoundtracks: (choices) => (soundtracks = choices),
+			onRules: (rules) => (guestsSeek = rules.guestsSeek),
 			onError: (e) => (error = e.message),
 			// guest.ts stops the film: clearing `ready` only hides the player, and
 			// display:none does not stop a <video>.
@@ -429,9 +418,10 @@
 		else guest?.sendIntent(action, video.currentTime);
 	}
 
-	/** Host only: a guest's bar is read-only and the host drops a guest's seek. */
+	/** A guest's seek is a request: the host drops it unless guests may skip. */
 	function seek(t: number) {
-		host?.intent('seek', t);
+		if (host) host.intent('seek', t);
+		else guest?.sendIntent('seek', t);
 	}
 
 	function onTimeUpdate() {
@@ -485,6 +475,11 @@
 	 * is a film, since before that the waiting room already says everything.
 	 */
 	const showAside = $derived((isHost && opened && !phase) || (!isHost && ready));
+
+	function toggleGuestsSeek() {
+		guestsSeek = !guestsSeek;
+		host?.setGuestsSeek(guestsSeek);
+	}
 
 	function toggleBarrier() {
 		barrierEnabled = !barrierEnabled;
@@ -647,7 +642,7 @@
 						{playing}
 						{currentTime}
 						{duration}
-						canSeek={isHost}
+						canSeek={isHost || guestsSeek}
 						onToggle={togglePlay}
 						onSeek={seek}
 						{soundtracks}
@@ -711,6 +706,8 @@
 						{changing}
 						onToggleChanging={toggleChanging}
 						quietInvite={playing}
+						{guestsSeek}
+						onToggleGuestsSeek={toggleGuestsSeek}
 					/>
 					<!-- Beside the film, so it keeps playing. `onSource` closes this on success. -->
 					{#if changing}
@@ -775,10 +772,6 @@
 			</aside>
 		{/if}
 	</div>
-	<!-- A new guest's name, asked over the room without holding it up. -->
-	{#if askName}
-		<NamePrompt onName={answerNamePrompt} onSkip={() => answerNamePrompt(null)} />
-	{/if}
 </div>
 
 <style>

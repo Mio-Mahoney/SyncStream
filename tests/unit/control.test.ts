@@ -77,10 +77,13 @@ describe('guest intents', () => {
 		expect(guestMayAsk(intent('play'))).toBe(true);
 		expect(guestMayAsk(intent('pause'))).toBe(true);
 	});
-	test('only the host scrubs, so a guest seek is refused', () => {
+	test('a guest seek is refused unless the host lets guests skip', () => {
 		expect(guestMayAsk(intent('seek'))).toBe(false);
+		expect(guestMayAsk(intent('seek'), false)).toBe(false);
+		expect(guestMayAsk(intent('seek'), true)).toBe(true);
 	});
 	test('an action this app never sends is refused', () => {
 		expect(guestMayAsk(intent('rewind'))).toBe(false);
+		expect(guestMayAsk(intent('rewind'), true)).toBe(false);
 	});
 });

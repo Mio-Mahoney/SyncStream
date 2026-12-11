@@ -10,8 +10,8 @@ web
 
 A host and a handful of guests who are not in the same room and want to watch the same film at the same moment. The host has the video file on their own computer; guests have nothing but the invite link. (Inferred from the code and docs; pending confirmation from Mio: group size, devices, and whether evenings in a dim room are the typical scene.)
 
-- **Host:** on a desktop or laptop (hosting reads a multi-gigabyte local file and may run hardware encodes for hours). Opens a room, sends the link, picks a file, and stays the authority on play, pause and seek.
-- **Guest:** on anything, including iOS. Opens a link, waits for the host, then watches. Can pause or seek for everyone.
+- **Host:** on a desktop or laptop (hosting reads a multi-gigabyte local file and may run hardware encodes for hours). Starts a room by picking its film (a file or a link) on the landing page, or opens an empty room first to send the invite early. Sends the link and stays the authority on play, pause and seek.
+- **Guest:** on anything, including iOS. Opens a link, waits for the host, then watches under a fallback name ("Guest 482") until they choose to change it. Can pause and play for everyone; can skip through the film only if the host turns on "Let guests skip through the film" (off by default).
 
 ## Product Purpose
 
@@ -34,7 +34,7 @@ There is no backend. The host's browser is the origin server for its own file, s
 - Static site on GitHub Pages; HTTPS required (WebCodecs, crypto.subtle).
 - SvelteKit 2, Svelte 5 runes, Tailwind 3.
 - e2e tests assert against `data-testid` hooks and `window.__syncstream`; those are contracts, not styling.
-- Volume, mute and fullscreen are per-viewer; play, pause and seek are room-wide.
+- Volume, mute and fullscreen are per-viewer; play, pause and seek are room-wide. Seeking is the host's unless the host lets guests skip.
 - Container support is currently MP4-centric; other containers are a separate engineering task, not part of the visual design.
 
 ## Brand Commitments

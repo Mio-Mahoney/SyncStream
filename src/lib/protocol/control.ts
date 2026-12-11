@@ -175,12 +175,19 @@ export type Intent = {
 };
 
 /**
- * Whether the host acts on a guest's intent: play and pause only, since only
- * the host scrubs. Checked on arrival, because a guest is a peer we do not control.
+ * Whether the host acts on a guest's intent: play and pause always, a seek only
+ * while the host lets guests skip. Checked on arrival, because a guest is a peer
+ * we do not control and its page may not have heard the rule change yet.
  */
-export function guestMayAsk(i: Intent): boolean {
-	return i.action === 'play' || i.action === 'pause';
+export function guestMayAsk(i: Intent, guestsSeek = false): boolean {
+	return i.action === 'play' || i.action === 'pause' || (guestsSeek && i.action === 'seek');
 }
+
+/**
+ * Host to guests: the room's rules a guest's page has to draw. Sent on hello
+ * and on every change. Off until the host turns it on.
+ */
+export type Rules = { t: 'rules'; guestsSeek: boolean };
 
 /**
  * Host to each guest: who paused the film. `by` is null when nobody did (a
@@ -248,6 +255,7 @@ export type ControlMessage =
 	| Status
 	| Waiting
 	| Roster
+	| Rules
 	| Rungs
 	| Have
 	| SourcesReq

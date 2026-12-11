@@ -121,7 +121,7 @@ Manrope Variable for everything, including numerals (tabular figures for time). 
 - **Room:** a 56px band header (wordmark, room code). Below it, on large screens, a two-column grid: the stage (film, or the empty screen that takes a file, or the waiting screen) and a 20rem rail. The page is exactly one viewport tall on large screens; the stage and the rail scroll independently, so a 1280x720 laptop never scrolls the page. Below `lg` the rail stacks under the stage.
 - **Player:** capped at `100dvh - 6rem` so the bar is always on screen; the film shrinks with `object-contain`.
 - **Rail order (host):** Now playing + Change video (+ picker when open), In the room, Invite, Pause when someone falls behind. **Guest:** Now playing, In the room.
-- **Landing:** "the screen", a lit 2.2:1 panel holding the wordmark and Create room, with the join field below it at lower weight.
+- **Landing:** the wordmark above "the screen", a lit 2.2:1 file picker: choosing, dropping or linking a film opens the room with it on. Below it at lower weight, the join field and a secondary Create room for hosts who invite first.
 - Waits that resolve into a film are drawn as the dark 16:9 screen the film will appear on. Dead ends are compact cards with a retry and Back to start.
 
 ## Elevation & Depth

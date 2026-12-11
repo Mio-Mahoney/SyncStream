@@ -2,8 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import { openGuest, openHost, snapshot, until, videoTime } from './helpers';
 
 /**
- * Only the host scrubs through the film. A guest may still pause and play it
- * (pause.spec.ts), but where the film is belongs to the host.
+ * By default only the host scrubs through the film. A guest may still pause and
+ * play it (pause.spec.ts), but where the film is belongs to the host, until the
+ * host lets guests skip too.
  *
  * Two halves, because the guest's page is not the rule. Its seek bar is
  * read-only, which is the page being honest; the host dropping a guest's seek
@@ -35,7 +36,7 @@ test("a guest's seek bar shows the film but cannot move it", async ({ page, cont
 	);
 	await guest.getByTestId('seek').click({ force: true });
 	await expect(guest.getByTestId('seek-locked-note')).toHaveText(
-		'Only the host can skip through the film.'
+		"The host hasn't let guests skip through the film."
 	);
 
 	// The arrow keys are the other way to skip. Pressed, then `k` to play: the
@@ -90,4 +91,33 @@ test("the host refuses a guest's seek that arrives anyway", async ({ page, conte
 		{ what: "the host to obey the guest's play" }
 	);
 	expect(await videoTime(page), "the host must not follow a guest's seek").toBeLessThan(5);
+});
+
+test('a host who lets guests skip is followed by a guest seek', async ({ page, context }) => {
+	const { code, secret } = await openHost(page, 'tiny-60s.mp4');
+	const { page: guest } = await openGuest(context, { code, secret });
+	await expect(guest.getByTestId('video')).toBeVisible({ timeout: 45_000 });
+	await stopWatchingBuffers(page);
+	await expect(guest.getByTestId('seek')).toBeDisabled();
+
+	await page.getByLabel('Let guests skip through the film').check();
+	await expect(guest.getByTestId('seek'), 'the guest hears the rule').toBeEnabled();
+
+	// The guest's arrow-key skip, then a play on the same ordered channel.
+	await guest.keyboard.press('ArrowRight');
+	await guest.getByTestId('play').click();
+	await until(
+		() => snapshot(page),
+		(s) => s.playing,
+		{ what: "the host to obey the guest's play" }
+	);
+	await until(
+		() => videoTime(page),
+		(t) => t > 4,
+		{ what: "the host to follow the guest's skip" }
+	);
+
+	// And off again: the bar goes back to showing the film.
+	await page.getByLabel('Let guests skip through the film').uncheck();
+	await expect(guest.getByTestId('seek')).toBeDisabled();
 });
