@@ -139,6 +139,12 @@
 	);
 
 	let roomOver = $state(false);
+	/**
+	 * The party ended under a film this guest was watching. The ending is then told
+	 * on the player, where they were looking, rather than on an empty page.
+	 */
+	let hadFilm = $state(false);
+	const filmEnded = $derived(roomOver && hadFilm && !isHost);
 	/** A file is being probed. Picking a second one now would race the first. */
 	let reading = $state(false);
 	/**
@@ -349,6 +355,7 @@
 				hostless = false;
 				// A host who reloads comes back on the same code, so the room is live again.
 				roomOver = false;
+				hadFilm = false;
 			},
 			onNoHost: () => (hostless = true),
 			onCompany: (r) => (company = r),
@@ -371,6 +378,7 @@
 			// display:none does not stop a <video>.
 			onHostGone: () => {
 				// The room exists only while the host is connected.
+				hadFilm = ready;
 				roomOver = true;
 				ready = false;
 			}
@@ -472,6 +480,16 @@
 		host?.barrier.setEnabled(barrierEnabled);
 	}
 
+	// One stray Cmd+W on the host ends the film for every guest, so ask first while
+	// anyone is watching. A reload re-hosts the same room, but the browser cannot
+	// tell us which it is, so it asks for both.
+	$effect(() => {
+		if (!isHost || guests.length === 0) return;
+		const guard = (e: BeforeUnloadEvent) => e.preventDefault();
+		window.addEventListener('beforeunload', guard);
+		return () => window.removeEventListener('beforeunload', guard);
+	});
+
 	// Hiding the player with display:none does not exit fullscreen, so leave it
 	// when the film goes away. Not tied to the barrier, which also stops the film
 	// but resumes within seconds.
@@ -509,13 +527,30 @@
 	data-stopped={ready && !playing}
 >
 	<header class="chrome flex h-14 shrink-0 items-center gap-4 bg-band px-4 sm:px-6">
-		<span class="text-lg font-extrabold tracking-tight">SyncStream</span>
-		<!-- Only once the code names a room: a host's code is a guess until the announce clears. -->
-		{#if codeNamesARoom}
-			<span class="flex items-center gap-2 text-sm text-ink/70">
-				<span class="hidden sm:inline">Room</span>
-				<b
-					class="rounded-md border border-ink/25 px-2.5 py-1 text-[15px] font-semibold tracking-[0.28em] text-ink tabular-nums"
+		<h1 class="sr-only">{title}</h1>
+		<!--
+			A guest can always walk back out to the start. The host's wordmark stays
+			put: leaving is ending the party for everyone, which is not a logo click.
+		-->
+		{#if isHost}
+			<span class="text-lg font-extrabold tracking-tight" aria-hidden="true">SyncStream</span>
+		{:else}
+			<a
+				href={resolve('/')}
+				class="text-lg font-extrabold tracking-tight"
+				title="Leave the room"
+				data-testid="home-link">SyncStream</a
+			>
+		{/if}
+		<!--
+			Only once the code names a room: a host's code is a guess until the announce
+			clears. Plain text, not a boxed credential: the code alone opens nothing, the
+			invite link does.
+		-->
+		{#if codeNamesARoom && !roomOver}
+			<span class="text-sm text-mute">
+				Room <b
+					class="ml-1 font-semibold tracking-[0.12em] text-ink/80 tabular-nums"
 					data-testid="room-code">{shownCode}</b
 				>
 			</span>
@@ -527,7 +562,11 @@
 			? 'lg:grid-cols-[minmax(0,1fr)_20rem]'
 			: 'lg:grid-cols-1'}"
 	>
-		<main class="flex min-w-0 flex-col items-center p-4 sm:p-5 lg:overflow-y-auto">
+		<main
+			class="flex min-w-0 flex-col items-center p-4 sm:p-5 lg:overflow-y-auto {ready || filmEnded
+				? 'lg:justify-center'
+				: ''}"
+		>
 			{#if error}
 				<p
 					class="mb-4 w-full max-w-2xl rounded-lg border border-danger-line bg-danger-surface px-4 py-3 text-ink"
@@ -549,7 +588,7 @@
 				/>
 			{/if}
 
-			{#if phase}
+			{#if phase && !filmEnded}
 				<WaitingRoom
 					{phase}
 					code={shownCode}
@@ -568,7 +607,10 @@
 			{/if}
 
 			<!-- Capped to the window, the cap landing on the film. Stays mounted so the <video> survives. -->
-			<div class="flex max-h-[calc(100dvh-6rem)] w-full max-w-6xl flex-col" class:hidden={!ready}>
+			<div
+				class="flex max-h-[calc(100dvh-6rem)] w-full max-w-6xl flex-col"
+				class:hidden={!ready && !filmEnded}
+			>
 				<div
 					bind:this={player}
 					class="player relative flex min-h-0 flex-col overflow-hidden rounded-xl bg-black shadow-[0_24px_60px_-20px_rgb(0_0_0/0.8)]"
@@ -609,8 +651,28 @@
 						<SourceNotice host={isHost} />
 					{:else if waitingOn.length || waitingOnYou}
 						<BarrierNotice on={waitingOn} you={waitingOnYou} {started} />
-					{:else if !playing && pausedBy && !pausedByYou}
+					{:else if !playing && pausedByYou && (!isHost || guests.length > 0)}
+						<PausedNotice by="You" you />
+					{:else if !playing && pausedBy}
 						<PausedNotice by={pausedBy} />
+					{/if}
+
+					<!--
+						The party ending is a stop like any other, so it is told on the
+						picture too: the film goes dark and the lights come up on it.
+					-->
+					{#if filmEnded}
+						<div
+							class="lights-up absolute inset-0 z-30 flex items-center justify-center overflow-y-auto p-4"
+						>
+							<WaitingRoom
+								phase="ended"
+								code={shownCode}
+								address={page.url.host}
+								{hostName}
+								onRetry={retryRendezvous}
+							/>
+						</div>
 					{/if}
 				</div>
 			</div>
@@ -636,6 +698,7 @@
 						onToggleBarrier={toggleBarrier}
 						{changing}
 						onToggleChanging={toggleChanging}
+						quietInvite={playing}
 					/>
 					<!-- Beside the film, so it keeps playing. `onSource` closes this on success. -->
 					{#if changing}
@@ -656,7 +719,9 @@
 						<Presence
 							names={room}
 							people={[
-								...(company.host ? [{ name: company.host, note: 'host' }] : []),
+								...(company.host
+									? [{ name: company.host, note: company.host === 'Host' ? undefined : 'host' }]
+									: []),
 								...company.guests.map((g) => ({ name: g })),
 								{ name, note: 'you' }
 							]}

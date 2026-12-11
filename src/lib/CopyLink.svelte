@@ -9,12 +9,15 @@
 	let {
 		shareUrl,
 		variant = 'panel',
-		label = 'Copy'
+		label = 'Copy',
+		quiet = false
 	}: {
 		shareUrl: string;
 		/** `panel` always shows the link; `compact` shows only the button until a copy is refused. */
 		variant?: 'panel' | 'compact';
 		label?: string;
+		/** Drawn as a secondary action: orange is for what to do now, and mid-film inviting is not it. */
+		quiet?: boolean;
 	} = $props();
 
 	let field = $state<HTMLInputElement>();
@@ -59,7 +62,9 @@
 	{/if}
 	<button
 		onclick={copy}
-		class="btn btn-primary shrink-0 {variant === 'compact' && !manual ? 'w-full' : ''}"
+		class="btn {quiet ? 'btn-secondary' : 'btn-primary'} shrink-0 {variant === 'compact' && !manual
+			? 'w-full'
+			: ''}"
 		data-testid="copy-link"
 	>
 		{#if copied}

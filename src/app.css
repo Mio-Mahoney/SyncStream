@@ -74,11 +74,12 @@
 	.btn-secondary {
 		@apply border border-ink/25 text-ink hover:border-ink/45 hover:bg-ink/5 active:bg-ink/10;
 	}
+	/* Tall enough to hit with a thumb below `sm`, compact beside text above it. */
 	.btn-quiet {
-		@apply px-2 py-1 font-medium text-mute underline decoration-ink/25 underline-offset-4 hover:text-ink hover:decoration-ink/60;
+		@apply px-2 py-2.5 sm:py-1 font-medium text-mute underline decoration-ink/25 underline-offset-4 hover:text-ink hover:decoration-ink/60;
 	}
 	.field {
-		@apply w-full rounded-lg border border-line bg-ground px-3 py-2 text-ink transition-colors duration-150 focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30;
+		@apply w-full rounded-lg border border-ink/40 bg-ground px-3 py-2 text-ink transition-colors duration-150 focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30;
 	}
 	.label {
 		@apply text-xs font-semibold text-mute;

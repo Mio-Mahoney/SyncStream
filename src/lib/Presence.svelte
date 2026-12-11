@@ -41,7 +41,7 @@
 
 {#if people}
 	<h2 class="label">In the room · {people.length}</h2>
-	<ul class="flex flex-col gap-2">
+	<ul class="flex flex-col gap-2" data-testid="{testid}-list">
 		{#each people as person, i (i)}
 			<li class="flex min-w-0 items-center gap-2.5 text-sm text-ink">
 				<span
@@ -60,7 +60,15 @@
 	</ul>
 {/if}
 {#if here}
-	<p class="flex items-center gap-2 text-sm text-mute" data-testid={testid}>
+	<!--
+		Beside a roster that already lists everyone, the sentence would only repeat
+		it, so it is kept for screen readers alone, where it announces arrivals.
+	-->
+	<p
+		class={people && names.length ? 'sr-only' : 'flex items-center gap-2 text-sm text-mute'}
+		role="status"
+		data-testid={testid}
+	>
 		{#if !names.length}
 			<span class="h-2 w-2 shrink-0 rounded-full bg-line" aria-hidden="true"></span>
 		{/if}

@@ -223,7 +223,7 @@
 	<form class="mt-3 flex w-full gap-2" onsubmit={submitLink} data-testid="link-form">
 		<input
 			bind:value={pasted}
-			placeholder="Or paste a link to a video file or an .m3u8 stream"
+			placeholder="Or paste a link to a video"
 			aria-label="Link to a video file or stream"
 			inputmode="url"
 			autocapitalize="off"
@@ -231,7 +231,7 @@
 			spellcheck="false"
 			disabled={busy}
 			data-testid="link-input"
-			class="field min-w-0 flex-1 py-2.5 font-mono text-sm"
+			class="field min-w-0 flex-1 py-2.5 text-sm {pasted ? 'font-mono' : ''}"
 		/>
 		<button
 			type="submit"
@@ -241,7 +241,7 @@
 		>
 	</form>
 	<p class="mt-1.5 text-sm text-mute">
-		Your browser fetches it and streams it to the room from here.
+		A video file or a live stream (.m3u8). Your browser fetches it and streams it to the room.
 	</p>
 </div>
 

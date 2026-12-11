@@ -128,6 +128,15 @@
 		onSeek(t);
 	}
 
+	/** A guest reached for the bar: say once, briefly, why it will not move. */
+	let lockedNote = $state(false);
+	let lockedTimer: ReturnType<typeof setTimeout> | undefined;
+	function explainLocked() {
+		lockedNote = true;
+		clearTimeout(lockedTimer);
+		lockedTimer = setTimeout(() => (lockedNote = false), 2500);
+	}
+
 	function skip(by: number) {
 		if (!canSeek) return;
 		onSeek(Math.min(Math.max(currentTime + by, 0), duration || Infinity));
@@ -301,7 +310,7 @@
 >
 	<button
 		onclick={onToggle}
-		class="order-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink transition-colors duration-150 hover:bg-accent-hi sm:order-1"
+		class="order-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink transition-colors duration-150 hover:bg-accent-hi sm:order-1 sm:h-9 sm:w-9"
 		title={playing ? 'Pause (space)' : 'Play (space)'}
 		aria-label={playing ? 'Pause' : 'Play'}
 		data-testid="play"
@@ -332,22 +341,57 @@
 		`basis-full`, not `w-full`: a 100% width still shrinks to share a line, a 100%
 		basis gets its own. `min-w-0` lets flex-1 go below a range input's intrinsic width.
 	-->
-	<input
-		type="range"
-		min="0"
-		max={duration || 0}
-		step="0.1"
-		value={shownTime}
-		oninput={(e) => (scrubbing = Number((e.target as HTMLInputElement).value))}
-		onchange={commitSeek}
-		disabled={!duration || !canSeek}
-		title={canSeek ? undefined : 'Only the host can skip through the film'}
-		style="--progress: {progress}%"
-		class:locked={!canSeek}
-		class="seek order-1 h-1.5 basis-full cursor-pointer disabled:cursor-default disabled:opacity-50 sm:order-3 sm:min-w-0 sm:flex-1 sm:basis-0"
-		aria-label="Seek"
-		data-testid="seek"
-	/>
+	{#if canSeek}
+		<input
+			type="range"
+			min="0"
+			max={duration || 0}
+			step="0.1"
+			value={shownTime}
+			oninput={(e) => (scrubbing = Number((e.target as HTMLInputElement).value))}
+			onchange={commitSeek}
+			disabled={!duration}
+			style="--progress: {progress}%"
+			class="seek order-1 h-6 basis-full cursor-pointer disabled:cursor-default disabled:opacity-50 sm:order-3 sm:min-w-0 sm:flex-1 sm:basis-0"
+			aria-label="Seek"
+			aria-valuetext="{elapsed} of {total}"
+			data-testid="seek"
+		/>
+	{:else}
+		<!--
+			A guest's bar: a progress line that says why it will not move. Focusable
+			and pressable, so touch and keyboard readers get the reason a tooltip
+			only ever gave a mouse.
+		-->
+		<div
+			role="slider"
+			tabindex="0"
+			aria-label="Seek"
+			aria-disabled="true"
+			aria-valuemin={0}
+			aria-valuemax={Math.round(duration) || 0}
+			aria-valuenow={Math.round(shownTime)}
+			aria-valuetext="{elapsed} of {total}. Only the host can skip."
+			onpointerdown={explainLocked}
+			onkeydown={(e) => {
+				if (/^(Arrow|Home|End|Page)/.test(e.key)) explainLocked();
+			}}
+			style="--progress: {progress}%"
+			class="seek locked relative order-1 flex h-6 basis-full cursor-default items-center bg-none sm:order-3 sm:min-w-0 sm:flex-1 sm:basis-0"
+			data-testid="seek"
+		>
+			<span class="track h-1.5 w-full rounded-full" aria-hidden="true"></span>
+			{#if lockedNote}
+				<span
+					class="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-panel px-2.5 py-1 text-xs text-ink shadow-[0_8px_24px_-8px_rgb(0_0_0/0.7)]"
+					data-testid="seek-locked-note">Only the host can skip through the film.</span
+				>
+			{/if}
+		</div>
+	{/if}
+	<span class="sr-only" role="status"
+		>{lockedNote ? 'Only the host can skip through the film.' : ''}</span
+	>
 
 	<span class="order-4 shrink-0 text-sm tabular-nums text-mute" data-testid="duration">
 		{total}
@@ -363,7 +407,7 @@
 				<button
 					bind:this={menuButton}
 					onclick={() => (menuOpen ? closeMenu(false) : openMenu())}
-					class="flex h-8 w-8 items-center justify-center rounded-md text-ink transition-colors duration-150 hover:bg-ink/10 {menuOpen
+					class="flex h-11 w-11 items-center justify-center rounded-md sm:h-8 sm:w-8 text-ink transition-colors duration-150 hover:bg-ink/10 {menuOpen
 						? 'bg-ink/10'
 						: ''}"
 					title={activeSoundtrack ? `Soundtrack: ${activeSoundtrack.label}` : 'Soundtrack'}
@@ -428,7 +472,7 @@
 		{/if}
 		<button
 			onclick={toggleMute}
-			class="flex h-8 w-8 items-center justify-center rounded-md text-ink transition-colors duration-150 hover:bg-ink/10"
+			class="flex h-11 w-11 items-center justify-center rounded-md sm:h-8 sm:w-8 text-ink transition-colors duration-150 hover:bg-ink/10"
 			title={muted || volume === 0 ? 'Unmute (m)' : 'Mute (m)'}
 			aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
 			data-testid="mute"
@@ -465,7 +509,7 @@
 			value={muted ? 0 : volume}
 			oninput={onVolumeInput}
 			style="--progress: {(muted ? 0 : volume) * 100}%"
-			class="seek hidden h-1.5 w-20 cursor-pointer sm:block"
+			class="seek hidden h-6 w-20 cursor-pointer sm:block"
 			aria-label="Volume"
 			data-testid="volume"
 		/>
@@ -473,7 +517,7 @@
 
 	<button
 		onclick={toggleFullscreen}
-		class="order-6 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink transition-colors duration-150 hover:bg-ink/10"
+		class="order-6 flex h-11 w-11 shrink-0 sm:h-8 sm:w-8 items-center justify-center rounded-md text-ink transition-colors duration-150 hover:bg-ink/10"
 		title={fullscreen ? 'Exit fullscreen (f)' : 'Fullscreen (f)'}
 		aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
 		data-testid="fullscreen"
@@ -505,8 +549,12 @@
 		background: linear-gradient(
 			to right,
 			rgb(var(--accent)) var(--progress, 0%),
-			rgb(var(--ink) / 0.18) var(--progress, 0%)
+			rgb(var(--ink) / 0.4) var(--progress, 0%)
 		);
+		/* A 6px line in a 24px hit area: the track is drawn, the box is what a finger hits. */
+		background-size: 100% 6px;
+		background-position: center;
+		background-repeat: no-repeat;
 		border-radius: 9999px;
 		outline: none;
 	}
@@ -558,8 +606,15 @@
 	 * strength it read as broken for the whole film, and a thumb invites a drag
 	 * that cannot happen. Out-specifies Tailwind's `disabled:opacity-50`.
 	 */
-	.seek.locked:disabled {
-		opacity: 1;
+	.seek.locked {
+		background: none;
+	}
+	.seek.locked .track {
+		background: linear-gradient(
+			to right,
+			rgb(var(--accent)) var(--progress, 0%),
+			rgb(var(--ink) / 0.4) var(--progress, 0%)
+		);
 	}
 
 	.seek.locked::-webkit-slider-thumb {

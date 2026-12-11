@@ -28,9 +28,14 @@ test("a guest's seek bar shows the film but cannot move it", async ({ page, cont
 
 	await expect(page.getByTestId('seek'), 'the host scrubs').toBeEnabled();
 	await expect(guest.getByTestId('seek'), 'a guest does not').toBeDisabled();
+	// The reason is in the bar itself, for a reader, and said out loud when it is reached for.
 	await expect(guest.getByTestId('seek')).toHaveAttribute(
-		'title',
-		'Only the host can skip through the film'
+		'aria-valuetext',
+		/Only the host can skip/
+	);
+	await guest.getByTestId('seek').click({ force: true });
+	await expect(guest.getByTestId('seek-locked-note')).toHaveText(
+		'Only the host can skip through the film.'
 	);
 
 	// The arrow keys are the other way to skip. Pressed, then `k` to play: the

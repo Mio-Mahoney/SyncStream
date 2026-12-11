@@ -1,7 +1,9 @@
 <script lang="ts">
 	/**
-	 * Asks a new guest their name. Optional: the room connects meanwhile under the
-	 * fallback name, and Escape (the dialog's `cancel`) counts as a skip.
+	 * Asks a new guest their name. Optional and non-modal: a card in the corner
+	 * over the room panel, never over the film, so the room connects and the film
+	 * plays and stays in reach meanwhile under the fallback name. Escape counts as
+	 * "Not now".
 	 */
 
 	import { NAME_MAX, normalizeName } from '$lib/identity';
@@ -21,32 +23,43 @@
 	let draft = $state('');
 	const name = $derived(normalizeName(draft));
 
-	onMount(() => dialog?.showModal());
+	onMount(() => dialog?.show());
+
+	/** Closing leaves focus where a viewer wants it next: on the film's controls. */
+	function close() {
+		dialog?.close();
+		document.querySelector<HTMLElement>('[data-testid="play"]')?.focus({ preventScroll: true });
+	}
+
+	function skip() {
+		close();
+		onSkip();
+	}
 
 	function submit(e: SubmitEvent) {
 		e.preventDefault();
 		if (!name) return;
-		dialog?.close();
+		close();
 		onName(name);
 	}
 </script>
 
 <dialog
 	bind:this={dialog}
-	oncancel={(e) => {
+	onkeydown={(e) => {
+		if (e.key !== 'Escape') return;
 		e.preventDefault();
-		dialog?.close();
-		onSkip();
+		skip();
 	}}
 	aria-labelledby="name-prompt-title"
 	data-testid="name-prompt"
-	class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-line bg-panel p-6 text-ink shadow-[0_24px_60px_-24px_rgb(0_0_0/0.7)] backdrop:bg-ground/75"
+	class="fixed inset-x-4 top-auto bottom-4 z-50 m-0 w-auto rounded-2xl border border-accent/35 bg-panel p-5 text-ink shadow-[0_24px_60px_-16px_rgb(0_0_0/0.8)] sm:left-auto sm:w-72"
 >
 	<form onsubmit={submit}>
-		<h2 id="name-prompt-title" class="text-xl font-semibold tracking-tight">
+		<h2 id="name-prompt-title" class="text-lg font-semibold tracking-tight">
 			What should we call you?
 		</h2>
-		<p class="mt-1 text-sm text-mute">This is how the others in the room will see you.</p>
+		<p class="mt-1 text-sm text-mute">Optional. The others see this beside you in the room.</p>
 		<label class="sr-only" for="name-prompt-field">Your name</label>
 		<!-- svelte-ignore a11y_autofocus -->
 		<input
@@ -58,19 +71,11 @@
 			autofocus
 			placeholder="Your name"
 			data-testid="name-prompt-field"
-			class="field mt-4"
+			class="field mt-3"
 		/>
-		<div class="mt-5 flex items-center justify-end gap-3">
-			<button
-				type="button"
-				onclick={() => {
-					dialog?.close();
-					onSkip();
-				}}
-				data-testid="name-prompt-skip"
-				class="btn btn-quiet"
-			>
-				Skip
+		<div class="mt-4 flex items-center justify-end gap-3">
+			<button type="button" onclick={skip} data-testid="name-prompt-skip" class="btn btn-quiet">
+				Not now
 			</button>
 			<button
 				type="submit"
@@ -78,7 +83,7 @@
 				data-testid="name-prompt-save"
 				class="btn btn-primary px-5"
 			>
-				Join
+				Save name
 			</button>
 		</div>
 	</form>

@@ -481,7 +481,7 @@ test('the room fits a laptop window with the film playing', async ({ page, conte
 		{ what: "the guest's film to have a shape to lay out", timeout: 60_000 }
 	);
 	await expect(
-		guest.getByTestId('company'),
+		guest.getByTestId('company-list'),
 		'the guest roster must be whole on screen'
 	).toBeInViewport({ ratio: 1 });
 	expect(await scrolls(guest)).toBe(false);

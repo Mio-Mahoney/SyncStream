@@ -5,7 +5,9 @@
 	import {
 		generateRoomCode,
 		generateRoomSecret,
+		isValidRoomCode,
 		linkLacksKey,
+		parseRoomCode,
 		roomFromLink,
 		roomHash,
 		type RoomRef
@@ -44,6 +46,11 @@
 
 	function describe(input: string): string {
 		if (!input.trim()) return 'Paste the invite link the host sent you.';
+		// The header shows the code, so people pass it on. It cannot open a room on its own.
+		const bare = parseRoomCode(input.trim());
+		if (bare && isValidRoomCode(bare)) {
+			return "A room code on its own can't open a room: the key is only in the invite link. Ask the host to send the link.";
+		}
 		if (linkLacksKey(input)) {
 			return "That link has lost its key - the part after '#'. Ask the host to copy the whole link again.";
 		}
@@ -80,7 +87,10 @@
 			<button class="btn btn-primary mt-8 px-7 py-3 text-base" onclick={createRoom}>
 				Create room
 			</button>
-			<p class="mt-3 text-sm text-faint">Then pick a video and send the invite link.</p>
+			<p class="mt-3 max-w-sm text-sm text-balance text-mute">
+				Then pick a video and send the invite link. Keep this tab open while you watch: the film
+				streams from your computer.
+			</p>
 		</section>
 
 		<section class="mx-auto w-full max-w-xl">
@@ -107,25 +117,47 @@
 				</p>
 			{/if}
 		</section>
-	</div>
 
-	<footer
-		class="mx-auto flex max-w-4xl flex-wrap justify-center gap-x-6 gap-y-1 text-xs text-faint"
-	>
-		<span>No accounts</span>
-		<span>No uploads</span>
-		<span>Peer to peer, straight from the host's disk</span>
-	</footer>
+		<!-- The reasons to trust it, next to the moment of trusting it, not in a legal footer. -->
+		<ul
+			class="mx-auto flex max-w-xl flex-wrap justify-center gap-x-6 gap-y-2 text-sm text-mute"
+			aria-label="How it works"
+		>
+			<li class="flex items-center gap-2">
+				<span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true"></span>No accounts
+			</li>
+			<li class="flex items-center gap-2">
+				<span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true"></span>No uploads
+			</li>
+			<li class="flex items-center gap-2">
+				<span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true"></span>Peer to peer,
+				straight from the host's disk
+			</li>
+		</ul>
+	</div>
 </main>
 
 <style>
-	/* Night at the drive-in: the screen is the one lit thing on the lot. */
+	/*
+	 * Night at the drive-in: the screen is the one lit thing on the lot. A cool
+	 * projector wash from the top edge on the brightest navy we have, its light
+	 * spilling onto the dark around it, and the warm lot lamps low at its foot.
+	 */
 	.screen {
 		background:
-			radial-gradient(ellipse 70% 80% at 50% 0%, rgb(var(--accent) / 0.1), transparent 70%),
-			rgb(var(--panel));
+			radial-gradient(ellipse 80% 95% at 50% -10%, rgb(var(--ink) / 0.14), transparent 70%),
+			linear-gradient(rgb(var(--band-hi)), rgb(var(--band)));
+		border-color: rgb(var(--ink) / 0.16);
 		box-shadow:
-			0 40px 80px -40px rgb(var(--accent) / 0.18),
-			0 24px 60px -24px rgb(0 0 0 / 0.8);
+			0 0 0 1px rgb(0 0 0 / 0.4),
+			0 0 120px -20px rgb(var(--band-hi) / 0.9),
+			0 60px 90px -50px rgb(var(--accent) / 0.35);
+	}
+	main {
+		background: radial-gradient(
+			ellipse 70% 60% at 50% 40%,
+			rgb(var(--rail)),
+			rgb(var(--ground)) 70%
+		);
 	}
 </style>

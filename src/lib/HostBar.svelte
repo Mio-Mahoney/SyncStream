@@ -16,7 +16,8 @@
 		barrierEnabled,
 		onToggleBarrier,
 		changing,
-		onToggleChanging
+		onToggleChanging,
+		quietInvite = false
 	}: {
 		shareUrl: string;
 		guests: readonly { peerId: string; name: string }[];
@@ -32,6 +33,8 @@
 		/** The picker is open below, waiting for a file to replace this one. */
 		changing: boolean;
 		onToggleChanging: () => void;
+		/** The film is running: the invite steps back to a secondary action. */
+		quietInvite?: boolean;
 	} = $props();
 </script>
 
@@ -55,7 +58,10 @@
 <section class="flex flex-col gap-3">
 	<Presence
 		names={guests.map((g) => g.name)}
-		people={[{ name, note: 'you · host' }, ...guests.map((g) => ({ name: g.name }))]}
+		people={[
+			{ name, note: name === 'Host' ? 'you' : 'you · host' },
+			...guests.map((g) => ({ name: g.name }))
+		]}
 		testid="guests"
 	/>
 	<NameTag {name} {onRename} testid="host-name" />
@@ -64,7 +70,7 @@
 <section class="flex flex-col gap-3">
 	<h2 class="label">Invite</h2>
 	{#if shareUrl}
-		<CopyLink {shareUrl} variant="compact" label="Copy invite link" />
+		<CopyLink {shareUrl} variant="compact" label="Copy invite link" quiet={quietInvite} />
 	{/if}
 </section>
 
@@ -90,8 +96,8 @@
 		appearance: none;
 		flex-shrink: 0;
 		position: relative;
-		width: 2.25rem;
-		height: 1.25rem;
+		width: 2.75rem;
+		height: 1.5rem;
 		border-radius: 9999px;
 		background: rgb(var(--raised));
 		box-shadow: inset 0 0 0 1px rgb(var(--line));
@@ -103,8 +109,8 @@
 		position: absolute;
 		top: 3px;
 		left: 3px;
-		width: 14px;
-		height: 14px;
+		width: 18px;
+		height: 18px;
 		border-radius: 9999px;
 		background: rgb(var(--mute));
 		transition:
@@ -116,7 +122,7 @@
 		box-shadow: none;
 	}
 	.switch:checked::after {
-		transform: translateX(1rem);
+		transform: translateX(1.25rem);
 		background: rgb(var(--accent-ink));
 	}
 	@media (prefers-reduced-motion: reduce) {
